@@ -23,16 +23,16 @@ COLAB_REF = os.environ.get("COLAB_REVISION", "a89981d12ee6c1eaf836acd40fa0c6ecaa
 if not re.fullmatch(r"[a-zA-Z0-9._-]+", COLAB_REF):
     raise ValueError(f"Use the GitHub commit, branch or tag containing demo/{NOTEBOOK}")
 COLAB_URL = f"https://colab.research.google.com/github/MannLabs/alphanovo/blob/{COLAB_REF}/demo/{NOTEBOOK}"
-BOOK_LINK = f'<a href="{COLAB_URL}" target="_blank" rel="noopener">Open in Colab</a>'
+BOOK_LINK = f'<a href="{COLAB_URL}" target="_blank" rel="noopener">Try AlphaNovo in Colab</a>'
 CLI_URL = f"https://github.com/MannLabs/alphanovo/blob/{COLAB_REF}/README.md#what-did-my-fasta-miss"
 
 DOWNLOAD = f"""<details class="downloads"><summary>
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Notebook</summary><div>
 {BOOK_LINK}
-<p>Choose <strong>Run all</strong> to analyze the saved predictions from both studies.</p>
+<p>Choose <strong>Run all</strong> to install AlphaNovo and sequence three measured spectra. The full studies use saved reports.</p>
 <a href="{NOTEBOOK}" download>Download {NOTEBOOK}</a>
-<p class="fetch-copy">The notebook downloads the reports from GitHub. For offline use, keep the example ZIP beside the notebook.</p>
-<a href="AlphaNovo-examples.zip" download>Example data</a>
+<p class="fetch-copy">The notebook reads the ZIP beside it or downloads the study data from GitHub.</p>
+<a href="AlphaNovo-examples.zip" download>Study data</a>
 </div></details>"""
 
 COPY = """<button type="button" class="copy" aria-live="polite"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="6" width="10" height="12" rx="1.9"/><path d="M12 5V2H3v11h3"/></svg>Copy</button>"""
@@ -298,6 +298,8 @@ def clean_table(raw: str, key: str) -> str:
 
 
 def outputs(key: str) -> str:
+    if CELLS[key].execution_count is None:
+        raise ValueError(f"Run notebook cell {key} before publishing its results.")
     parts = []
     for o in CELLS[key].outputs:
         if o.output_type == "stream":
@@ -324,10 +326,12 @@ def outputs(key: str) -> str:
     return '<div class="output" data-result="' + key + '">' + "".join(parts) + "</div>" if parts else ""
 
 
-def details(title: str, content: str, subtitle: str = "", style: str = "", *, opened: bool = False) -> str:
+def details(title: str, content: str, subtitle: str = "", *, opened: bool = False, anchor: str = "") -> str:
     extra = " open" if opened else ""
+    if anchor:
+        extra += f' id="{anchor}"'
     note = f"<small>{escape(subtitle)}</small>" if subtitle else ""
-    return f'<details class="{style}"{extra}><summary>{escape(title)}{note}</summary><div class="inside">{content}</div></details>'
+    return f'<details{extra}><summary>{escape(title)}{note}</summary><div class="inside">{content}</div></details>'
 
 
 def analysis(key: str, caption: str, *, opened: bool = False) -> str:
@@ -338,7 +342,7 @@ def navigation(active: str) -> str:
     """Provide one local index for browsing and searching the guides."""
     links = [
         ("index", "Overview", "discovery"),
-        ("try", "Try AlphaNovo", "spectra spectrum hdf upload peaks mirror prediction"),
+        ("try", "Example spectra", "saved spectrum hdf peaks mirror predictions"),
         ("sample", "Identifying a cell line", "thermo raw PXD006939"),
         ("digest", "Astronaut muscle", "bruker ddaPASEF PXD028435"),
     ]
@@ -354,7 +358,11 @@ def navigation(active: str) -> str:
         ),
         ("sample#comparison", "Compare HLA types", "cell line typing alleles IPD IMGT"),
         ("sample#identity", "Check the filename", "identity deposited label"),
-        ("digest#discovery", "Compare with MaxQuant", "published search results"),
+        (
+            "digest#discovery",
+            "Reproduce the analysis",
+            "run discovery command compare MaxQuant published search results",
+        ),
         ("digest#chemistry", "Modified reference peptides", "oxidation PTMs deamidation actin crystallin CRYAB ACTA1"),
         ("digest#additional", "Human peptide matches", "Humsavar isoforms Human additional proteins libraries"),
         ("digest#direct", "De novo tau peptide", "MAPT Human additional MaxQuant PATTAYLHTEPESGK"),
@@ -364,7 +372,7 @@ def navigation(active: str) -> str:
         ("digest#ca3", "Carbonic anhydrase III", "CA3 valine isoleucine Val31 Ile31 methylation rs20571 y5 y6"),
         ("digest#eno85", "β-enolase at position 85", "ENO3 Val85 Ala85 rs238239"),
         ("digest#time", "All 30 muscle runs", "six biopsies injections tau AK A02 β-enolase"),
-        ("digest#sncg", "Gamma-synuclein", "gamma synuclein SNCG Glu110Val E110V Humsavar rs9864 EDLRPSAPQQEGVASK"),
+        ("digest#sncg", "&gamma;-synuclein", "gamma synuclein SNCG Glu110Val E110V Humsavar rs9864 EDLRPSAPQQEGVASK"),
         ("digest#enzymes", "Digestion enzymes", "Lys-C trypsin reagent"),
         ("digest#origins", "Possible contaminants", "rubber casein milk whey sheep rice keratin Hao cRAP"),
     ]
@@ -387,7 +395,7 @@ def navigation(active: str) -> str:
     <div class="resources">
     <div class="group">Resources</div>
     {BOOK_LINK}
-    <a href="AlphaNovo-examples.zip" download>Example data</a>
+    <a href="AlphaNovo-examples.zip" download>Study data</a>
     <a href="{CLI_URL}">Discovery CLI</a>
     <a href="https://huggingface.co/MannLabs/alphanovo">Model weights</a>
     <a href="https://doi.org/10.64898/2026.12.17.774742">Preprint</a>
@@ -493,7 +501,7 @@ def try_page(*, live: bool) -> str:
         .replace("DIRECTORY", "results/review")
     )
     body += markdown("The study pages use full acquisitions. These excerpts contain selected spectra for inspection.")
-    source = (ROOT / "try.html").read_text()
+    source = (ROOT / "try.html").read_text().replace("@@COLAB@@", BOOK_LINK)
     if live:
         source = source.replace('<main class="wide live">', '<main class="wide live" data-inference>')
     examples = {path.stem: preview(path.stem) for path in sorted((ROOT / "examples").glob("*.hdf"))}
@@ -501,18 +509,28 @@ def try_page(*, live: bool) -> str:
     source = source.replace("@@RECORDED@@", saved).replace(
         "@@COMMANDS@@", details("Run the same analysis from the command line", body, "Bash")
     )
-    return page("Try AlphaNovo", source, "try")
+    return page("Example spectra", source, "try")
 
 
-def gallery() -> str:
+def gallery(*, live: bool) -> str:
     """Introduce the example spectra and two studies."""
+    actions = (
+        f'<a href="try.html">Run AlphaNovo</a>{BOOK_LINK}'
+        if live
+        else f'{BOOK_LINK}<a href="try.html">Explore saved predictions</a>'
+    )
+    intro = (
+        "Sequence example spectra or upload your own."
+        if live
+        else "Sequence your own spectra in Colab or inspect 38 examples from two studies here."
+    )
     body = f"""<main class="wide gallery">
     <div class="hero">
       {spectra_art()}
       <div class="intro">
         <h1>AlphaNovo</h1>
-        <p>AlphaNovo predicts peptide sequences directly from MS/MS spectra. Choose Thermo or Bruker spectra and see which fragment ions support each prediction.</p>
-        <div><a href="try.html">Try AlphaNovo</a>{BOOK_LINK}</div>
+        <p>AlphaNovo predicts peptide sequences directly from MS/MS spectra. {intro}</p>
+        <div>{actions}</div>
       </div>
     </div>
     <div class="studies" id="studies">
@@ -520,15 +538,16 @@ def gallery() -> str:
       <p>Which of six cell lines produced the peptides in a single Thermo run? Map the nine-mers to human proteins, then follow the sequences missing from the reference.</p>
       <a href="sample.html">Analyze the unlabeled run</a></section>
       <section><h2><a href="digest.html">Astronaut muscle</a></h2>
-      <p>Ten published peptides fit both forms of tau. Find the peptide that distinguishes them, then follow two muscle enzymes across six biopsies.</p>
+      <p>Both astronauts had a long form of tau before flight. Two enzyme peptides distinguish them at all three visits. Follow the evidence across six biopsies.</p>
       <a href="digest.html">Analyze the muscle biopsies</a></section>
       <section><h2><a href="digest.html#more">More from the same samples</a></h2>
-      <p>Inspect a Gamma-synuclein substitution, identify the digestion enzymes and trace rubber and milk proteins to a single digest.</p>
+      <p>Inspect a &gamma;-synuclein substitution, identify the digestion enzymes and trace rubber and milk proteins to a preflight digest.</p>
       <a href="digest.html#more">Explore the other findings</a></section>
     </div>
     <section class="study-files">
-      <h2>Run the analyses</h2>
-      <p>Choose <strong>Run all</strong> in Colab to analyze both studies. For Jupyter, download the <a href="AlphaNovo.ipynb" download>notebook</a> and <a href="AlphaNovo-examples.zip" download>example data</a>. Each guide includes the commands for sequencing your own files.</p>
+      <h2>Run AlphaNovo</h2>
+      <p>In Colab, choose <strong>Runtime → Run all</strong>. The notebook installs AlphaNovo and sequences three spectra from a muscle biopsy. Choose another example or supply your own file to run a different sample.</p>
+      <p>For the full studies, the notebook analyzes saved reports. You can also download the <a href="AlphaNovo.ipynb" download>same notebook</a> for Jupyter and the <a href="AlphaNovo-examples.zip" download>study data</a>.</p>
     </section>
     </main>"""
     return page("De novo peptide sequencing", body, "index")
@@ -567,7 +586,7 @@ def controls(*, digest: bool) -> str:
         + "".join(fields)
         + '<small aria-live="polite">Paths update the commands. Results show the public example.</small></form>'
     )
-    editor = details("Use your own files", markdown(helptext) + form, "Edit paths", "edit")
+    editor = details("Use your own files", markdown(helptext) + form, "Edit paths", anchor="edit")
     pack = "ISS" if digest else "HLA"
     intro = md("own-digest" if digest else "own-run")
     if REPLAY:
@@ -724,27 +743,76 @@ def injection_map(filename: str, selected_protein: str) -> str:
     <output aria-live="polite"></output></figure>"""
 
 
-def digest_sections() -> list[tuple[str, str, str, str]]:
-    first = (
-        controls(digest=True)
-        + md("new-peptides")
-        + analysis("new", "Count reported and unreported sequences")
-        + md("digest-found")
-        + '<div id="chemistry">'
-        + md("chemistry")
-        + analysis("oxidation", "Look up alternative readings of muscle actin")
-        + md("actin")
-        + details(
-            "Can a modification also mimic an isoform?",
-            md("crystal-question") + codebox("crystallin") + outputs("crystallin") + md("crystallin-result"),
-        )
-        + "</div>"
+def digest_workflow() -> str:
+    """Keep the commands in notebook order, from the two landing runs to all six biopsies."""
+    body = controls(digest=True)
+    body += details(
+        "Count the peptides missing from MaxQuant",
+        md("new-peptides") + codebox("new") + outputs("new") + md("digest-found"),
+        "Python",
     )
-    libraries = (
-        analysis("libraries", "Count distinct peptides by human library match")
+    body += details(
+        "Find the human sequences shared by both astronauts",
+        prose("human-matches")
+        + codebox("libraries")
+        + outputs("libraries")
         + md("two")
-        + analysis("shared", "Find peptides sequenced in both astronauts")
+        + codebox("shared")
+        + outputs("shared"),
+        "Python",
+        anchor="additional",
     )
+    body += details(
+        "Trace the tau peptide to both biopsies",
+        prose("biology")
+        + codebox("assignments")
+        + outputs("assignments")
+        + md("reads")
+        + codebox("tau-hits")
+        + outputs("tau-hits")
+        + md("tau-found")
+        + '<div id="reference"></div>'
+        + md("direct-question")
+        + codebox("reported")
+        + outputs("reported")
+        + codebox("align")
+        + outputs("align")
+        + md("digest-proof"),
+        "MAPT",
+        anchor="direct",
+    )
+    body += details(
+        "Find both forms of each enzyme in the same digest",
+        md("eno-question")
+        + codebox("recurrent")
+        + outputs("recurrent")
+        + codebox("eno-hits")
+        + outputs("eno-hits")
+        + md("eno-pair")
+        + codebox("enolase-pair")
+        + outputs("enolase-pair")
+        + codebox("ca3-site")
+        + outputs("ca3-site")
+        + codebox("eno85")
+        + outputs("eno85"),
+        "Humsavar",
+    )
+    body += details(
+        "Count detections across all six biopsies",
+        optional_commands("repeat-code")
+        + md("sample-group")
+        + codebox("support")
+        + outputs("support")
+        + md("people")
+        + codebox("visits")
+        + outputs("visits"),
+        "30 runs",
+    )
+    return body
+
+
+def other_findings() -> str:
+    """Keep the secondary observations accessible from their spectra."""
     gamma = (
         analysis("sncg-match", "Compare the reference and de novo sequences")
         + md("sncg-proof")
@@ -758,35 +826,8 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
         + '<div class="mirror-pair">'
         + "".join(mirror(t) for t in targets("sncg"))
         + "</div>"
-        + '<p class="try-link"><a href="try.html?scan=35455">Inspect both Gamma-synuclein spectra in Try AlphaNovo</a></p>'
+        + '<p class="try-link"><a href="try.html?example=muscle-4386&amp;scan=35455">Inspect both &gamma;-synuclein spectra</a></p>'
     )
-    tau = (
-        analysis("assignments", "Read the de novo predictions from both runs")
-        + md("reads")
-        + analysis("tau-hits", "Count protein entries containing the peptide")
-        + md("tau-found")
-        + '<div id="reference"></div>'
-        + md("direct-question")
-        + analysis("reported", "Locate the published tau peptides on P10636")
-    )
-    aligned = protein_map() + md("aligned")
-    aligned += details("Align the proteins and apply Trypsin/P", codebox("align") + outputs("align"), "Python")
-    proof = analysis("predict", "Calculate the fragment m/z values") + md("check-intro")
-    proof += details("Draw the three mirror plots", codebox("plot-tau") + codebox("tau-plot"), "Bash & Python")
-    proof += spectra_for_tau() + md("read-ions") + analysis("ions", "Read the y6, y7 and y8 peaks") + md("conclusion")
-    proof += '<p class="try-link"><a href="try.html?example=muscle-4383&amp;scan=35448">Inspect both tau spectra from A02 in Try AlphaNovo</a></p>'
-    time = details(
-        "Repeat across the six biopsies",
-        optional_commands("repeat-code") + md("sample-group") + codebox("support"),
-        "All 30 runs",
-    )
-    time += details(
-        "Counts by astronaut and visit",
-        outputs("support") + md("people") + codebox("visits") + outputs("visits"),
-        "Python",
-    )
-    time += injection_map("forms.tsv", "Tau 4a-L") + md("repeat-conclusion")
-    time += details("What about β-enolase at position 85?", md("site85-summary"))
     enzymes = (
         analysis("leader", "Find the most frequent unreported peptide shared by both runs")
         + md("lysc")
@@ -798,13 +839,32 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
         + analysis("other-support", "Count spectra across all 30 runs")
         + md("extras-result")
     )
+    other = details("List the contaminant library matches", codebox("background") + outputs("background"), "Python")
+    other += md("rubber") + details("Look up the three peptide positions", codebox("rubber-peptides"), "Python")
+    other += outputs("rubber-peptides") + md("co-occurrence")
+    other += details("Count spectra by protein and injection", codebox("co-digest") + outputs("co-digest"), "Python")
+    other += injection_map("injections.tsv", "Rubber factor") + md("other-conclusion")
+    other += '<p class="try-link"><a href="try.html?example=muscle-4385">Inspect nine spectra from the preflight digest</a></p>'
+    return (
+        details("A valine substitution in AK after landing", prose("sncg") + gamma, "SNCG", anchor="sncg")
+        + details("Twelve peptides from the digestion enzyme Lys-C", prose("enzymes") + enzymes, anchor="enzymes")
+        + details(
+            "Rubber and milk peptides in the preflight digest from AK",
+            prose("other-proteins") + other,
+            anchor="origins",
+        )
+    )
+
+
+def digest_sections() -> list[tuple[str, str, str, str]]:
+    proof = prose("fragment") + analysis("predict", "Calculate the fragment m/z values") + md("check-intro")
+    proof += details("Draw the three mirror plots", codebox("plot-tau") + codebox("tau-plot"), "Bash & Python")
+    proof += spectra_for_tau() + md("read-ions") + analysis("ions", "Read the y6, y7 and y8 peaks") + md("conclusion")
+    proof += '<p class="try-link"><a href="try.html?example=muscle-4383&amp;scan=35448">Inspect both tau spectra from A02</a></p>'
+    tau = protein_map() + md("aligned")
+    tau += details("Inspect the three tau spectra", proof, "A02 and AK", anchor="fragments")
     eno = (
-        details("Find both sequences in the same run", codebox("recurrent") + outputs("recurrent"), "Python")
-        + md("eno-question")
-        + details("Look up the four overlapping ENO3 peptides", codebox("eno-hits") + outputs("eno-hits"), "Humsavar")
-        + md("eno-pair")
-        + analysis("enolase-pair", "Count the Ser71 and Asn71 peptides")
-        + md("eno-proof")
+        md("eno-proof")
         + details(
             "Draw the β-enolase mirrors and read the measured peaks",
             codebox("plot-eno") + md("eno-method") + codebox("eno-ions") + codebox("eno-plot"),
@@ -818,11 +878,12 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
     ]
     assert [reference["spec_idx"], variant["spec_idx"]] == [93262, 94512]
     eno += f'<div class="mirror-pair">{mirror(reference)}{mirror(variant)}</div>'
-    eno += '<p class="try-link"><a href="try.html?scan=93262">Inspect both β-enolase peptides in Try AlphaNovo</a></p>'
-    site85 = md("second-eno") + codebox("eno85") + outputs("eno85") + md("eno85-result")
+    eno += '<p class="try-link"><a href="try.html?example=muscle-4386&amp;scan=93262">Inspect both β-enolase peptides</a></p>'
+    eno = details("Compare the Asn71 and Ser71 spectra", eno, "ENO3")
+    site85 = md("site85-summary")
     site85 += '<p class="try-link">Compare <a href="try.html?example=muscle-4385&amp;scan=13814">Val85</a> and <a href="try.html?example=muscle-4385&amp;scan=8755">Ala85</a> before flight.</p>'
-    eno += '<div id="eno85">' + details("Look for a second substitution in β-enolase", site85, "Val85Ala") + "</div>"
-    ca3 = analysis("ca3-site", "Find the four peptides spanning residue 31") + md("methylation")
+    eno += details("A second difference at position 85", site85, "Val85Ala", anchor="eno85")
+    ca3 = md("methylation")
     ca3 += details(
         "Draw the carbonic anhydrase mirrors and read the measured peaks",
         codebox("plot-ca3") + codebox("ca3-ions") + codebox("ca3-plot"),
@@ -835,25 +896,25 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
     ]
     ca3 += '<div class="mirror-pair">' + "".join(mirror(t) for t in ca3_pair) + "</div>"
     ca3 += '<p class="try-link">Inspect the <a href="try.html?example=muscle-4386&amp;scan=29753">Val31</a> and <a href="try.html?example=muscle-4386&amp;scan=37572">Ile31</a> peptides.</p>'
-    other = details("List the contaminant library matches", codebox("background") + outputs("background"), "Python")
-    other += md("rubber") + details("Look up the three peptide positions", codebox("rubber-peptides"), "Python")
-    other += outputs("rubber-peptides") + md("co-occurrence")
-    other += details("Count spectra by protein and injection", codebox("co-digest") + outputs("co-digest"), "Python")
-    other += injection_map("injections.tsv", "Rubber factor") + md("other-conclusion")
-    other += '<p class="try-link"><a href="try.html?example=muscle-4385">Inspect nine spectra from the preflight digest</a></p>'
+    ca3 = details("Compare the Val31 and Ile31 spectra", ca3, "CA3")
+    chemistry = details(
+        "Oxidation of phenylalanine in muscle actin",
+        codebox("oxidation") + outputs("oxidation") + md("actin"),
+        "ACTA1",
+    )
+    chemistry += details(
+        "An apparent isoform of alpha-B crystallin",
+        md("crystal-question") + codebox("crystallin") + outputs("crystallin") + md("crystallin-result"),
+        "CRYAB",
+    )
     return [
-        ("discovery", "Unreported peptides", "run-digest", first),
-        ("additional", "Human matches", "human-matches", libraries),
-        ("direct", "Tau in muscle", "biology", tau),
-        ("sequence", "Tau exon 4a", "align-title", aligned),
-        ("fragments", "Tau spectra", "fragment", proof),
+        ("sequence", "Tau in muscle", "align-title", tau),
+        ("time", "Across biopsies", "biopsy-result", injection_map("forms.tsv", "Tau 4a-L")),
         ("enolase", "β-enolase", "enolase", eno),
         ("ca3", "Carbonic anhydrase", "ca3", ca3),
-        ("time", "Across biopsies", "repeats", time),
-        ("more", "Other findings", "optional", ""),
-        ("sncg", "Gamma-synuclein", "sncg", gamma),
-        ("enzymes", "Digestion enzymes", "enzymes", enzymes),
-        ("origins", "Possible contaminants", "other-proteins", other),
+        ("discovery", "Run discovery", "run-digest", digest_workflow()),
+        ("more", "Other findings", "optional", other_findings()),
+        ("chemistry", "Modified peptides", "chemistry", chemistry),
     ]
 
 
@@ -866,7 +927,9 @@ def space(*, digest: bool) -> str:
     if not digest:
         header += controls(digest=False)
     sections = digest_sections() if digest else sample_sections()
-    toc = '<aside aria-label="Contents"><div>Contents</div><a href="#command">Run discovery</a>'
+    toc = '<aside aria-label="Contents"><div>Contents</div>'
+    if not digest:
+        toc += '<a href="#command">Run discovery</a>'
     toc += "".join(f'<a href="#{key}">{label}</a>' for key, label, _, _ in sections)
     toc += '<a href="#reports">Reports and data</a></aside>'
     article = ""

@@ -42,8 +42,6 @@ def read_guide() -> dict[str, tuple[str, str]]:
     for key, cell in CELLS.items():
         text = cell.source
         if cell.cell_type == "code":
-            if cell.execution_count is None:
-                raise ValueError(f"Run the notebook before building the Space. Cell {key} has no execution count.")
             sections[key] = section(key, "python", text)
             continue
         if text.startswith("<details>"):

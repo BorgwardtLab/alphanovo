@@ -5,6 +5,13 @@ const menu=select('#menu')
 const search=select('input[type=search]',guides)
 const narrow=matchMedia('(max-width: 930px)')
 const links=all('a[data-index]',guides)
+for(const link of all('a[href^="https://"],a[href^="http://"]')){
+  link.target='_blank'
+  link.rel='noopener noreferrer'
+}
+for(const link of all('a[href$=".zip"],a[href$=".ipynb"]')){
+  if(link.origin===location.origin)link.download=''
+}
 function toggleMenu(show){
   document.body.classList.toggle('toggle',show===narrow.matches)
   menu.setAttribute('aria-expanded',String(show))
@@ -34,6 +41,10 @@ search.addEventListener('keydown',event=>{
   }
 })
 document.addEventListener('click',event=>{
+  if(search.value&&event.target.closest('#guides a')){
+    search.value=''
+    searchGuides()
+  }
   if(narrow.matches&&!menu.contains(event.target)&&(!guides.contains(event.target)||event.target.closest('a')))toggleMenu(false)
 })
 document.addEventListener('keydown',event=>{
@@ -147,6 +158,16 @@ if(form){
   form.addEventListener('reset',()=>setTimeout(change,0))
   change()
 }
+function openSection(){
+  const target=document.getElementById(location.hash.slice(1))
+  const details=target?.closest('details')
+  if(details){
+    details.open=true
+    target.scrollIntoView()
+  }
+}
+window.addEventListener('hashchange',openSection)
+openSection()
 const toc=all('aside a[href^="#"]')
 if(toc.length){
   const targets=toc.map(link=>select(link.getAttribute('href')))

@@ -71,7 +71,7 @@ body.toggle .toolbar .brand{display:block}
 .hero .intro{width:43%;max-width:430px}
 .hero h1{font-size:43px;letter-spacing:-.018em;color:white;font-weight:570}
 .hero p{margin:13px 0 24px;color:#eeeef6;line-height:1.58}
-.hero .intro>div{display:flex;flex-wrap:wrap;gap:12px}
+.hero .intro>div{display:flex;flex-wrap:wrap;gap:12px;width:max-content;max-width:113%}
 .hero a,.action{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;border:1px solid #ffffff99;color:white;background:#ffffff0b;border-radius:28px;padding:10px 21px;font-weight:565;font-size:14.6px;line-height:1.27}
 .hero a:first-child{background:white;color:#0d0b25;border-color:white}
 .hero a:hover{background:#e2e8ff;color:#0d0b25}
@@ -94,7 +94,7 @@ section>h2{margin-bottom:17px}
 section>h3{margin:26px 0 12px}
 section h3:first-child{margin-top:0}
 section details{margin:16px 0}
-.runner>.edit{margin:15px 0 0}
+.runner>#edit{margin:15px 0 0}
 .runner>.explain{margin-top:17px}
 .code,.notebook .md pre{border:1px solid #cdd1d7;border-left:3px solid #0e7e22;border-radius:5px;overflow:hidden;background:var(--cloud);margin:16px 0}
 .codebar{gap:8px;padding:7px 12px 0 16px;font-size:12px;color:var(--muted)}
@@ -278,8 +278,8 @@ tbody .boundary td,tbody .boundary th,tbody .in-exon td{background:#edf6f1}
 @media(max-width:500px){.selector{gap:4px}.selector button{flex:1;padding:8px 4px;font-size:12px}}
 [data-result=direct] tr.in-exon td:first-child,[data-result=reported] tr.in-exon td:first-child{box-shadow:inset 3px 0 #087967}
 .output mark{color:#7a3a0d;background:#ffedc8}
-.edit .inside{padding:10px 18px 12px}.edit .inside>p{font-size:14px}
-.edit .inputs{padding:0;margin-top:12px;max-width:740px}
+#edit .inside{padding:10px 18px 12px}#edit .inside>p{font-size:14px}
+#edit .inputs{padding:0;margin-top:12px;max-width:740px}
 .downloads p{font-size:14px;line-height:1.55;color:var(--muted);margin:11px 0}
 .downloads>div>a{display:block;font-size:14px;font-weight:600;line-height:1.7}
 .downloads>div>a:first-child{font-size:16px}
@@ -389,6 +389,9 @@ mark[data-residue=N],td.seq mark[data-residue=N]{box-shadow:0 0 0 2px #ccede2;ba
 .results-grid .mirror .inline{gap:6px 15px;flex-wrap:wrap}
 .results-grid .mirror strong{font-size:16px;overflow-wrap:anywhere}
 .results-grid .mirror small{font-size:13px;color:var(--muted)}
+@media screen and (min-width:931px) and (min-height:640px){
+  .results-grid .mirror{position:sticky;top:66px}
+}
 .live-table td,.live-table th{padding:11px 9px}
 .live-table :is(td,th):nth-child(3){text-align:center}
 .live-table td{font-variant-numeric:tabular-nums}
@@ -502,7 +505,7 @@ mark[data-residue=N],td.seq mark[data-residue=N]{box-shadow:0 0 0 2px #ccede2;ba
   .hero .intro{width:100%;max-width:none}
   .hero p{margin:11px 0 19px;font-size:15px}
   .spectra-art{width:110%;height:155px;inset:auto -8% -6px auto}
-  .hero .intro>div{gap:8px}
+  .hero .intro>div{gap:8px;max-width:100%}
   .hero .intro>div a{padding:9px 13px;font-size:13px}
   .study article section{margin-top:32px}
   .mast h1{margin-bottom:14px}

@@ -43,13 +43,14 @@ tags:
 
 # AlphaNovo
 
-{mode} Download the spectra, predictions and fragment tables from **Try AlphaNovo**.
+{mode} Download the spectra, predictions and fragment tables from **Example spectra**.
 
 - Identify a cell line from one Thermo run in [PXD006939](https://www.ebi.ac.uk/pride/archive/projects/PXD006939).
 - Find a peptide that distinguishes two forms of tau in astronaut muscle and compare two enzymes across six biopsies in [PXD028435](https://www.ebi.ac.uk/pride/archive/projects/PXD028435).
 
-[Open in Colab]({COLAB_URL}) or download [the notebook](AlphaNovo.ipynb) for Jupyter. Choose **Run all**. The analyses use the same reports as the guides.
-For offline access to the data, keep [the study files](AlphaNovo-examples.zip) beside the notebook.
+[Try AlphaNovo in Colab]({COLAB_URL}) or download [the notebook](AlphaNovo.ipynb) for Jupyter.
+Choose **Run all** to install AlphaNovo and sequence three measured spectra. You can also supply your own file.
+The full studies use [saved reports](AlphaNovo-examples.zip).
 
 Both studies use [AlphaNovo](https://github.com/MannLabs/alphanovo) and UniProt release 2026_04.
 The HLA references come from [IPD-IMGT/HLA](https://www.ebi.ac.uk/ipd/imgt/hla/download/) under its
@@ -87,7 +88,7 @@ def build(*, live: bool) -> Path:
     study_archive(dest / "AlphaNovo-examples.zip")
     copyfile(ROOT.parent / NOTEBOOK, dest / NOTEBOOK)
     (dest / "README.md").write_text(card(live=live))
-    (dest / "index.html").write_text(gallery())
+    (dest / "index.html").write_text(gallery(live=live))
     (dest / "sample.html").write_text(space(digest=False))
     (dest / "digest.html").write_text(space(digest=True))
     (dest / "try.html").write_text(try_page(live=live))

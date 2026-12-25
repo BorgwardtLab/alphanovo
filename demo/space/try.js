@@ -73,6 +73,10 @@ function show(data,recorded){
   byId('rows').replaceChildren()
   function pick(row,tr){
     selected=row.spec_idx
+    if(source&&location.protocol!=='file:'){
+      const query=new URLSearchParams({example:source,scan:selected})
+      history.replaceState(null,'','?'+query)
+    }
     const peptide=row.peptide_prediction_detokenized
     for(const entry of all('#rows tr')){
       const active=entry===tr
@@ -208,3 +212,4 @@ select('.submit-row').hidden=offline
 const requested=options.get('example')
 const preset=Object.hasOwn(examples,requested)?requested:location.hash==='#unknown'?'unknown':muscle
 choose(preset)
+byId('sources').disabled=false
