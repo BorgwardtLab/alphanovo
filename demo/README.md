@@ -2,7 +2,11 @@
 
 ## Discover peptides in two studies
 
-[Open in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/a89981d12ee6c1eaf836acd40fa0c6ecaac88fe4/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter. Choose **Run all** to analyze the saved predictions. The notebook fetches the [study data](space/study) automatically.
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/d3f4bd8cdff1caf6a30f8d6fa030fceb42ff7a08/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter.
+Choose **Run all** to install AlphaNovo and sequence three spectra from a muscle biopsy.
+To sequence your own file, enter its path in `own_file`.
+
+The notebook then loads [saved reports](space/study) for two studies.
 
 - Identify a cell line from one Thermo run using its HLA peptides and amino acid substitutions.
 - Find a peptide that distinguishes two forms of tau in astronaut muscle and follow two enzymes across six biopsies.

@@ -19,7 +19,7 @@ FORMAT = HtmlFormatter(nowrap=True)
 LOGO = '<a class="brand" href="index.html">AlphaNovo</a>'
 PACKS = {p: INPUTS / f"AlphaNovo-{p}-inputs.zip" for p in ("HLA", "ISS")}
 REPLAY = all(p.is_file() for p in PACKS.values())
-COLAB_REF = os.environ.get("COLAB_REVISION", "a89981d12ee6c1eaf836acd40fa0c6ecaac88fe4")
+COLAB_REF = os.environ.get("COLAB_REVISION", "d3f4bd8cdff1caf6a30f8d6fa030fceb42ff7a08")
 if not re.fullmatch(r"[a-zA-Z0-9._-]+", COLAB_REF):
     raise ValueError(f"Use the GitHub commit, branch or tag containing demo/{NOTEBOOK}")
 COLAB_URL = f"https://colab.research.google.com/github/MannLabs/alphanovo/blob/{COLAB_REF}/demo/{NOTEBOOK}"
