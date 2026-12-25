@@ -292,7 +292,7 @@ def write_report(  # noqa: PLR0913 - independent inputs chosen on the command li
     summary.loc[list(unsearchable), "status"] = "unresolved_bags"
     summary.loc[alternatives.peptide.unique(), "status"] = "reference_alternative"
     summary.loc[list(eligible), "status"] = "unexplained"
-    summary.loc[list(sources), "status"] = "candidate"
+    summary.loc[list(sources), "status"] = "found_elsewhere"
     summary["sources"] = [len(sources.get(p, ())) for p in summary.index]
     summary["organisms_or_files"] = [" | ".join(sorted(sources.get(p, ()))) for p in summary.index]
     summary["catalogues"] = [" | ".join(rank_catalogues(catalogues.get(p, ()), ranking)) for p in summary.index]

@@ -297,7 +297,7 @@ def test_discover_reports_shared_explanations_and_keeps_reference_fixed(tmp_path
     run_cli("discover", predictions, "--fasta", reference, "--index", directory, "--search", search, "--output", output)
     report = pd.read_table(output / "peptides.tsv", index_col="peptide")
     assert report.status.to_dict() == {
-        PEPTIDE: "candidate",
+        PEPTIDE: "found_elsewhere",
         "V" * 10: "in_reference",
         "AAAA": "too_short",
         "Q" * 10: "unexplained",
@@ -464,7 +464,7 @@ def test_dda_checks_index_before_inference_and_protects_results(
     assert "--checkpoint" not in retry
     assert str(output / "sample/sample_predictions.csv") in retry
     run_cli(*retry)
-    assert pd.read_table(output / "peptides.tsv").status.tolist() == ["candidate"]
+    assert pd.read_table(output / "peptides.tsv").status.tolist() == ["found_elsewhere"]
 
 
 def test_partial_rerun_reuses_only_requested_files_and_preserves_options(
@@ -613,7 +613,7 @@ def test_reference_alternatives_agree_with_extend_fasta(tmp_path: Path, alternat
     run_cli("discover", predictions, "--fasta", alternative_reference, "--index", index_path, "--output", output)
     extension = filter_novel_peptides([predictions], load_reference_fasta([alternative_reference]), FilterOptions())
     report = pd.read_table(output / "peptides.tsv", index_col="peptide")
-    assert set(report[report.status == "candidate"].index) == set(extension.novel_peptides) == {"PATTAYIHTEPESGK"}
+    assert set(report[report.status == "found_elsewhere"].index) == set(extension.novel_peptides) == {"PATTAYIHTEPESGK"}
     assert report.loc["ENGEISR", "status"] == "in_reference"
     assert report.loc["EDEHGFISR", "spectra"] == 2
     assert report.loc[report.status == "reference_alternative", "sources"].tolist() == [0] * 7
@@ -708,7 +708,7 @@ def test_modified_residue_cannot_be_rewritten_as_another_modification(
     build_index(index_path, [Protein("Isoforms", "phospho", "VANMSTYK")], {})
     output = tmp_path / "report"
     run_cli("discover", predictions, "--fasta", alternative_reference, "--index", index_path, "--output", output)
-    assert pd.read_table(output / "peptides.tsv").status.item() == "candidate"
+    assert pd.read_table(output / "peptides.tsv").status.item() == "found_elsewhere"
     assert pd.read_table(output / "reference_alternatives.tsv").empty
 
 
