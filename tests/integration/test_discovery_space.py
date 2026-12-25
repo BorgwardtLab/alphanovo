@@ -6,13 +6,13 @@ import gzip
 import io
 import json
 import os
-from pathlib import Path
 
 import h5py
 import pytest
 import requests
 
-ROOT = Path(__file__).resolve().parents[2] / "demo/space"
+from demo.space.bundles import FILES
+
 URL = os.environ.get("ALPHANOVO_TEST_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="Set ALPHANOVO_TEST_URL to a running local Space")
 
@@ -35,7 +35,7 @@ def submit():
 @pytest.fixture(scope="module")
 def tau_upload():
     """Make a text upload from the postflight tau spectrum."""
-    with h5py.File(ROOT / "examples/muscle-4386.hdf") as hdf:
+    with h5py.File(FILES / "examples/muscle-4386.hdf") as hdf:
         p = hdf["library/precursor_df"]
         f = hdf["library/fragment_df"]
         i = p["spec_idx"][:].tolist().index(38343)
@@ -58,14 +58,14 @@ def test_try_matches_native_figure_and_inference(submit, name):
     download = requests.get(f"{URL}/examples/{name}.hdf", timeout=10)
     download.raise_for_status()
     payload = download.content
-    assert payload == (ROOT / "examples" / (name + ".hdf")).read_bytes()
+    assert payload == (FILES / "examples" / (name + ".hdf")).read_bytes()
     with h5py.File(io.BytesIO(payload)) as hdf:
         p = hdf["library/precursor_df"]
         assert not any(p["sequence"][:])
         assert (p["isolation_window_lower_offset"][:] > 0).all()
         assert (p["isolation_window_upper_offset"][:] > 0).all()
         times = dict(zip(p["spec_idx"][:], p["rt"][:], strict=True))
-    with gzip.open(ROOT / "previews" / f"{name}-live.json.gz") as stream:
+    with gzip.open(FILES / "previews" / f"{name}-live.json.gz") as stream:
         gold = json.load(stream)
     status, data = submit(b"", f"?example={name}")
     assert status == 200

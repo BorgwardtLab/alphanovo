@@ -5,12 +5,12 @@ import re
 from pathlib import Path
 
 import nbformat
+from bundles import FILES
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parents[1]
 NOTEBOOK = "AlphaNovo.ipynb"
-FIGURES = ROOT / "assets"
-INPUTS = PROJECT / "dist/inputs"
+FIGURES = FILES / "assets"
 FIELDS = {
     "sample": ("Input files", "hla/*.csv.gz"),
     "run": ("Output", "results/unknown"),

@@ -6,7 +6,7 @@
 Choose **Run all** to install AlphaNovo and sequence three spectra from a muscle biopsy.
 To sequence your own file, enter its path in `own_file`.
 
-The notebook then loads [saved reports](space/study) for two studies.
+The notebook then loads [saved reports](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/353da706abb2edd76095a28aa82329c7cb35e970/AlphaNovo-examples.zip?download=true) for two studies.
 
 - Identify a cell line from one Thermo run using its HLA peptides and amino acid substitutions.
 - Find a peptide that distinguishes two forms of tau in astronaut muscle and follow two enzymes across six biopsies.

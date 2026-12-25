@@ -23,7 +23,6 @@ PUBLIC = (
     "try.html",
     "AlphaNovo.ipynb",
     "AlphaNovo-examples.zip",
-    *(name for name in ("AlphaNovo-HLA-inputs.zip", "AlphaNovo-ISS-inputs.zip") if (ROOT / name).is_file()),
     *(p.relative_to(ROOT).as_posix() for p in EXAMPLES.values()),
 )
 SETTINGS = {"timsTOF": 30, "QE": 27, "Lumos": 30}

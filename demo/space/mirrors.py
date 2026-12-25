@@ -8,8 +8,9 @@ from csv import DictReader
 from html import escape
 from pathlib import Path
 
-ROOT = Path(__file__).parent
-FIGURES = ROOT / "study/figures"
+from bundles import FILES
+
+FIGURES = FILES / "study/figures"
 
 
 def targets(study: str) -> Iterator[dict]:
@@ -123,7 +124,7 @@ def measured(data: dict, *, zoom: bool = False) -> str:
 
 def spectra_for_tau() -> str:
     """Present the three spectra in their order in the discovery report."""
-    with (ROOT / "assets/forms.tsv").open() as stream:
+    with (FILES / "assets/forms.tsv").open() as stream:
         subjects = {r["ID"]: r["Astronaut"] for r in DictReader(stream, delimiter="\t")}
     options = []
     plots = []

@@ -7,7 +7,8 @@ from csv import DictReader
 from html import escape
 
 from bs4 import BeautifulSoup, Tag
-from guide import CELLS, FIELDS, FIGURES, GUIDE, INPUTS, NOTEBOOK, ROOT, SLOT, field_text
+from bundles import FILES, SPACE_URL
+from guide import CELLS, FIELDS, FIGURES, GUIDE, NOTEBOOK, ROOT, SLOT, field_text
 from markdown_it import MarkdownIt
 from mirrors import measured, mirror, spectra_for_tau, targets
 from pygments import highlight
@@ -17,8 +18,6 @@ from pygments.lexers import PythonLexer
 MD = MarkdownIt("commonmark", {"html": True}).enable("table")
 FORMAT = HtmlFormatter(nowrap=True)
 LOGO = '<a class="brand" href="index.html">AlphaNovo</a>'
-PACKS = {p: INPUTS / f"AlphaNovo-{p}-inputs.zip" for p in ("HLA", "ISS")}
-REPLAY = all(p.is_file() for p in PACKS.values())
 COLAB_REF = os.environ.get("COLAB_REVISION", "d3f4bd8cdff1caf6a30f8d6fa030fceb42ff7a08")
 if not re.fullmatch(r"[a-zA-Z0-9._-]+", COLAB_REF):
     raise ValueError(f"Use the GitHub commit, branch or tag containing demo/{NOTEBOOK}")
@@ -31,7 +30,7 @@ DOWNLOAD = f"""<details class="downloads"><summary>
 {BOOK_LINK}
 <p>Choose <strong>Run all</strong> to install AlphaNovo and sequence three measured spectra. The full studies use saved reports.</p>
 <a href="{NOTEBOOK}" download>Download {NOTEBOOK}</a>
-<p class="fetch-copy">The notebook reads the ZIP beside it or downloads the study data from GitHub.</p>
+<p class="fetch-copy">The notebook reads the ZIP beside it or downloads the study data from Hugging Face.</p>
 <a href="AlphaNovo-examples.zip" download>Study data</a>
 </div></details>"""
 
@@ -40,7 +39,7 @@ COPY = """<button type="button" class="copy" aria-live="polite"><svg viewBox="0 
 
 def typefaces() -> str:
     """Embed the original web fonts and their licence for use offline."""
-    directory = ROOT / "fonts"
+    directory = FILES / "fonts"
     license_text = (directory / "OFL.txt").read_text()
     rules = [f"/*\n{license_text}\n*/"]
     for file, family, style in [
@@ -56,9 +55,7 @@ def typefaces() -> str:
     return "\n".join(rules)
 
 
-BASE = typefaces() + (ROOT / "walk.css").read_text()
-
-
+BASE = (ROOT / "walk.css").read_text()
 SCRIPT = (ROOT / "walk.js").read_text()
 
 
@@ -99,11 +96,7 @@ def codebox(name: str, extra: str = "", contents: tuple[str, str] | None = None)
     kind, raw = GUIDE[name] if contents is None else contents
     title = "Bash" if kind == "bash" else "Python"
     style = "code terminal" if kind == "bash" else "code"
-    if REPLAY and kind == "bash":
-        raw = raw.replace("demo/space/fetch.py", "fetch.py").replace(
-            "scripts/mirror_plot.py", ".figures/scripts/mirror_plot.py"
-        )
-    if REPLAY and name == "search":
+    if name == "search":
         raw = raw.replace("iss-evidence.txt", "iss-evidence.txt.gz")
     parts = SLOT.split(raw + extra)
     code = "".join(
@@ -414,7 +407,7 @@ def page(title: str, body: str, active: str) -> str:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(title)} | AlphaNovo</title>
 <meta name="description" content="Sequence MS/MS spectra with AlphaNovo, identify a cell line and find peptides in astronaut muscle.">
-<style>{BASE}</style></head>
+<style>{typefaces()}{BASE}</style></head>
 <body><div class="shell">{header}{body}</div></div>
 <script>{SCRIPT}</script>{"<script>" + (ROOT / "try.js").read_text() + "</script>" if active == "try" else ""}
 </body></html>"""
@@ -445,7 +438,7 @@ def histogram() -> str:
 
 
 def preview(name: str) -> dict:
-    with gzip.open(ROOT / "previews" / f"{name}-live.json.gz") as source:
+    with gzip.open(FILES / "previews" / f"{name}-live.json.gz") as source:
         return json.load(source)
 
 
@@ -479,13 +472,10 @@ def spectra_art() -> str:
 
 def try_page(*, live: bool) -> str:
     """Keep the CLI inputs in sync with the selected example."""
-    location = "the AlphaNovo checkout"
-    if REPLAY:
-        location = (
-            "the unzipped [HLA](AlphaNovo-HLA-inputs.zip) or [astronaut](AlphaNovo-ISS-inputs.zip) example folder"
-        )
     body = markdown(
-        f'<span id="input-help"></span> Run this command in {location}. '
+        '<span id="input-help"></span> Run this command in the unzipped '
+        f"[HLA]({SPACE_URL}/AlphaNovo-HLA-inputs.zip?download=true) or "
+        f"[astronaut]({SPACE_URL}/AlphaNovo-ISS-inputs.zip?download=true) example folder. "
         "AlphaNovo fetches the model and human proteome on first use."
     )
     command = "uv run alphanovo discover INPUT --human --output DIRECTORY"
@@ -504,7 +494,7 @@ def try_page(*, live: bool) -> str:
     source = (ROOT / "try.html").read_text().replace("@@COLAB@@", BOOK_LINK)
     if live:
         source = source.replace('<main class="wide live">', '<main class="wide live" data-inference>')
-    examples = {path.stem: preview(path.stem) for path in sorted((ROOT / "examples").glob("*.hdf"))}
+    examples = {path.stem: preview(path.stem) for path in sorted((FILES / "examples").glob("*.hdf"))}
     saved = json.dumps(examples, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     source = source.replace("@@RECORDED@@", saved).replace(
         "@@COMMANDS@@", details("Run the same analysis from the command line", body, "Bash")
@@ -587,15 +577,7 @@ def controls(*, digest: bool) -> str:
         + '<small aria-live="polite">Paths update the commands. Results show the public example.</small></form>'
     )
     editor = details("Use your own files", markdown(helptext) + form, "Edit paths", anchor="edit")
-    pack = "ISS" if digest else "HLA"
     intro = md("own-digest" if digest else "own-run")
-    if REPLAY:
-        size = round(PACKS[pack].stat().st_size / 1e6)
-        intro = (
-            f'<p>Unzip the <a href="AlphaNovo-{pack}-inputs.zip" download>example files ({size} MB)</a> '
-            'and run this command in that folder with <a href="https://docs.astral.sh/uv/">uv</a>. '
-            "It uses the saved predictions.</p>"
-        )
     description = "" if digest else prose("run") + md("scoring")
     return (
         f'<div class="runner" id="command">{intro}{codebox(key)}{description}{editor}{raw_files(digest=digest)}</div>'

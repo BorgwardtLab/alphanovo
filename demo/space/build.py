@@ -1,22 +1,23 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4==4.15.0", "markdown-it-py==4.4.0", "nbformat==5.11.1", "pygments==2.21.1"]
+# dependencies = [
+#   "beautifulsoup4==4.15.0", "markdown-it-py==4.4.0", "pygments==2.21.1", "huggingface-hub==1.7.2",
+#   "nbformat==5.11.1", "nbclient==0.11.0", "ipykernel==7.4.0", "pandas==3.1.2", "biopython==1.89", "pyteomics==5.0.2",
+# ]
 # ///
-"""Render both studies from the executed notebook and package a Hugging Face Space."""
+"""Run the notebook's study analyses and build the Hugging Face Space."""
 
 import argparse
-from hashlib import file_digest
+import os
 from pathlib import Path
 from shutil import copyfile
-from zipfile import ZIP_DEFLATED, ZipFile
+from tempfile import TemporaryDirectory
 
-from guide import NOTEBOOK, PROJECT, ROOT
-from walk import COLAB_URL, PACKS, REPLAY, gallery, space, try_page
-
-CHECKSUMS = {
-    "HLA": "27aba37986b466d2731c3abb64906950565ef7877d18e7e6673c566e255f530b",
-    "ISS": "5274088a1b935650e8c5eca0e9c8a453d54941b9bb36cff80116317aa9f476aa",
-}
+import nbformat
+from bundles import FILES, unpack
+from guide import CELLS, NOTEBOOK, PROJECT, ROOT
+from nbclient import NotebookClient
+from walk import COLAB_URL, gallery, space, try_page
 
 
 def card(*, live: bool) -> str:
@@ -59,33 +60,35 @@ The pages embed [Mona Sans](https://github.com/github/mona-sans) under the SIL O
 """
 
 
-def study_archive(path: Path) -> None:
-    with ZipFile(path, "w", compression=ZIP_DEFLATED) as bundle:
-        for folder in ("data", "results", "figures"):
-            for src in sorted((ROOT / "study" / folder).rglob("*")):
-                if src.is_file() and not src.name.startswith("."):
-                    bundle.write(src, src.relative_to(ROOT.parent))
-        bundle.write(ROOT / "study/README.md", "space/study/README.md")
+def run_studies(archive: Path) -> None:
+    """Rebuild the tables from the reports without installing or running the model."""
+    ids = list(CELLS)
+    analysis = ids[ids.index("examples") :]
+    notebook = nbformat.v4.new_notebook(cells=[CELLS[key] for key in ["imports", *analysis]])
+    with TemporaryDirectory() as work:
+        copyfile(archive, Path(work) / archive.name)
+        client = NotebookClient(notebook, kernel_name="python3", record_timing=False)
+        client.execute(cwd=work, env=dict(os.environ, TMPDIR=work))
+    CELLS.update((cell.id, cell) for cell in notebook.cells)
 
 
 def build(*, live: bool) -> Path:
     """Keep live jobs and Python dependencies out of the static site."""
     dest = PROJECT / "dist" / ("space-docker" if live else "space")
+    examples = unpack("examples")
+    assets = unpack("assets")
+    run_studies(examples)
     (dest / "examples").mkdir(exist_ok=True, parents=True)
-    for path in sorted((ROOT / "examples").glob("*.hdf")):
+    for path in sorted((FILES / "examples").glob("*.hdf")):
         copyfile(path, dest / "examples" / path.name)
     if live:
         for filename in ("app.py", "engine.py", "render.py", "Dockerfile"):
             copyfile(ROOT / filename, dest / filename)
-    if any(p.exists() for p in PACKS.values()) and not REPLAY:
-        raise ValueError("Provide both study input archives in dist/inputs or leave it empty.")
-    if REPLAY:
-        for key, archive in PACKS.items():
-            with archive.open("rb") as stream:
-                if file_digest(stream, "sha256").hexdigest() != CHECKSUMS[key]:
-                    raise ValueError(f"Unexpected study archive {archive}")
-            copyfile(archive, dest / archive.name)
-    study_archive(dest / "AlphaNovo-examples.zip")
+    else:
+        (dest / "assets").mkdir(exist_ok=True)
+        copyfile(FILES / "assets/tau-map.png", dest / "assets/tau-map.png")
+        copyfile(assets, dest / assets.name)
+    copyfile(examples, dest / examples.name)
     copyfile(ROOT.parent / NOTEBOOK, dest / NOTEBOOK)
     (dest / "README.md").write_text(card(live=live))
     (dest / "index.html").write_text(gallery(live=live))
