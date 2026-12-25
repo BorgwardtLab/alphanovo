@@ -98,6 +98,14 @@ def test_find_spectrum_files_leaves_hdf_inputs_to_the_hdf_resolver(spectrum_dir)
     assert find_spectrum_files(spectrum_dir) == [spectrum_dir / "small.mzML"]
 
 
+@pytest.mark.parametrize("name", ["run.raw", "run.d"])
+def test_find_spectrum_files_rejects_an_input_without_its_data(tmp_path, name):
+    (tmp_path / "run.d").mkdir()
+
+    with pytest.raises(FileNotFoundError, match=rf"{name} lacks its data files"):
+        find_spectrum_files(tmp_path / name)
+
+
 def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
     cache_dir = tmp_path / "spectra"
 
@@ -125,6 +133,27 @@ def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, 
     read_spectrum_files([source], cache_dir)
 
     assert hdf_file.stat().st_mtime > 0
+
+
+@pytest.mark.parametrize("changed_file", ["analysis.tdf", "analysis.tdf_bin"])
+def test_bruker_folder_is_read_again_only_when_its_data_change(write_bruker_folder, tmp_path, changed_file):
+    folder = write_bruker_folder()
+    (tmp_path / "._run.d").touch()
+    hdf_file = tmp_path / "spectra" / "run.hdf"
+
+    assert find_spectrum_files(tmp_path) == [folder]
+    assert resolve_spectrum_inputs(folder, hdf_file.parent) == ([hdf_file], "run", True)
+
+    for file in folder.iterdir():
+        os.utime(file, (0, 0))
+    os.utime(hdf_file, (1, 1))
+    (folder / "opened_by_another_program").touch()
+    read_spectrum_files([folder], hdf_file.parent)
+    assert hdf_file.stat().st_mtime == 1
+
+    os.utime(folder / changed_file, (2, 2))
+    read_spectrum_files([folder], hdf_file.parent)
+    assert hdf_file.stat().st_mtime > 2
 
 
 def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
