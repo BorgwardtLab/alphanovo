@@ -58,6 +58,7 @@ def test_study_links_leave_the_guide_available(viewer):
     playwright.expect(app.locator("#discovery > #command")).to_contain_text("--search data/peptides.txt")
     playwright.expect(app.locator('[data-result="new"]')).to_contain_text("Found elsewhere")
     playwright.expect(app.locator('[data-result="shared"]')).to_contain_text("41 in both astronauts")
+    playwright.expect(app.locator("#menu")).to_have_attribute("aria-expanded", "true")
     app.get_by_role("searchbox", name="Search guides").fill("shared human")
     app.get_by_role("link", name="Shared human peptides").click()
     playwright.expect(app.locator("#additional")).to_be_in_viewport()
