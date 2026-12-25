@@ -43,7 +43,6 @@ jobs:
       run: |
         uv sync --extra dev --no-extra flash
         uv run ty check --project alphanovo/
-  # Inference, discovery and file conversion must not import training, cluster or analysis extras.
   core-install:
     name: Run inference with core dependencies
     runs-on: ubuntu-latest

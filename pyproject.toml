@@ -73,18 +73,15 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
-# Experiment tracking for training runs.
 train = [
     "comet-ml>=3.54.2",
     "tensorboard",
     "wandb",
 ]
-# SLURM launches through Hydra and submitit, for training, cluster inference and searches.
 cluster = [
     "hydra-submitit-launcher",
     "submitit",
 ]
-# Figures and experiment analyses.
 analysis = [
     "alphapepttools",
     "flowkit>=1.3,<2",

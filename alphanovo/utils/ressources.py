@@ -38,24 +38,6 @@ def compute_tensor_footprint(tensor: torch.Tensor) -> float:
 
 
 def compute_gpu_usage(timestamp_label: str | None = None, *, return_max: bool = False) -> float | tuple[float, float]:
-    """Measure the memory in use on this process's GPU, in percent of the device's memory.
-
-    The usage covers every process on the device, as ``nvidia-smi`` reports it. The maximum is the peak that
-    torch allocated in this process. Only the current device is queried, so ranks of a distributed run do not
-    create contexts on each other's GPUs. Without CUDA, both are 0.
-
-    Parameters
-    ----------
-    timestamp_label : str, optional
-        If given, log the measurement under this label.
-    return_max : bool
-        Also return the peak allocated by this process.
-
-    Returns
-    -------
-    float or tuple[float, float]
-        Memory in use, and with ``return_max`` the peak allocated by this process, in percent.
-    """
     if torch.cuda.is_available():
         memory_free, memory_total = torch.cuda.mem_get_info()
         vram_usage = 100 * (1 - memory_free / memory_total)
