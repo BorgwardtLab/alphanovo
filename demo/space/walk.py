@@ -509,17 +509,12 @@ def gallery(*, live: bool) -> str:
         if live
         else f'{BOOK_LINK}<a href="try.html">Explore saved predictions</a>'
     )
-    intro = (
-        "Sequence example spectra or upload your own."
-        if live
-        else "Sequence your own spectra in Colab or inspect 38 examples from two studies here."
-    )
     body = f"""<main class="wide gallery">
     <div class="hero">
       {spectra_art()}
       <div class="intro">
         <h1>AlphaNovo</h1>
-        <p>AlphaNovo predicts peptide sequences directly from MS/MS spectra. {intro}</p>
+        <p>AlphaNovo predicts peptide sequences directly from MS/MS spectra. Choose Thermo or Bruker spectra and see which fragment ions support each prediction.</p>
         <div>{actions}</div>
       </div>
     </div>
