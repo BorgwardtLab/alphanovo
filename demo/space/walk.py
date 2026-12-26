@@ -389,7 +389,7 @@ def navigation(active: str) -> str:
     <div class="group">Resources</div>
     {BOOK_LINK}
     <a href="AlphaNovo-examples.zip" download>Study data</a>
-    <a href="{CLI_URL}">Discovery CLI</a>
+    <a href="{CLI_URL}"><code>discover</code> command</a>
     <a href="https://huggingface.co/MannLabs/alphanovo">Model weights</a>
     <a href="https://doi.org/10.64898/2026.12.17.774742">Preprint</a>
     </div>""")

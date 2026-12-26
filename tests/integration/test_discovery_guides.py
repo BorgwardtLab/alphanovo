@@ -66,6 +66,6 @@ def test_study_links_leave_the_guide_available(viewer):
     app.locator(".tau-links").get_by_text("Inspect the spectra").click()
     playwright.expect(app.locator("#fragments .recordings")).to_be_visible()
     with page.expect_popup() as popup:
-        app.locator("#guides").get_by_role("link", name="Discovery CLI").click()
+        app.locator("#guides").get_by_role("link", name="discover command").click()
     playwright.expect(popup.value).to_have_url(re.compile(r"https://github\.com/MannLabs/alphanovo/"))
     playwright.expect(app.locator("#tau-peptide")).to_be_visible()
