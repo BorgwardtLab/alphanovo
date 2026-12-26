@@ -1,6 +1,6 @@
 # AlphaNovo discovery guides
 
-[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/fd7403ab0b615054fdbeab315ff8f45b59d9241b/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/d5d6877254222867623b0d67aeb185a3a3819455/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
 The [notebook](../AlphaNovo.ipynb) installs AlphaNovo and sequences three measured spectra. Readers can choose another example or supply their own file.
 The two guides use saved reports from one unlabeled Thermo acquisition and six muscle biopsies from two astronauts.
 

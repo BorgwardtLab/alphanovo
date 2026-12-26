@@ -107,7 +107,7 @@ from [Hugging Face](https://huggingface.co/MannLabs/alphanovo). You can select o
 The first run also downloads about 177 MB of reference data and builds a local index (about 1.4 GB).
 `discover` writes its results to `discovery/`, and your spectra and peptides stay on your machine.
 
-[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/fd7403ab0b615054fdbeab315ff8f45b59d9241b/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/d5d6877254222867623b0d67aeb185a3a3819455/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
 The [notebook](demo/AlphaNovo.ipynb) installs AlphaNovo and sequences three spectra from a muscle biopsy.
 You can also supply your own file. The notebook then uses saved reports to identify a cell line from a single
 Thermo run and find a tau splice form in astronaut muscle.
