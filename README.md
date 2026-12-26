@@ -96,11 +96,6 @@ Going deeper:
 
 ### What did my FASTA miss?
 
-[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/fd7403ab0b615054fdbeab315ff8f45b59d9241b/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
-The [notebook](demo/AlphaNovo.ipynb) installs AlphaNovo and sequences three spectra from a muscle biopsy.
-You can also supply your own file. The notebook then uses saved reports to identify a cell line from a single
-Thermo run and find a tau splice form in astronaut muscle.
-
 Compare a DDA run with the primary UniProt human proteome.
 
 ```bash
@@ -111,6 +106,11 @@ AlphaNovo uses `checkpoints/alphanovo.ckpt` if present and otherwise downloads a
 from [Hugging Face](https://huggingface.co/MannLabs/alphanovo). You can select other weights with `--checkpoint`.
 The first run also downloads about 177 MB of reference data and builds a local index (about 1.4 GB).
 `discover` writes its results to `discovery/`, and your spectra and peptides stay on your machine.
+
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/fd7403ab0b615054fdbeab315ff8f45b59d9241b/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
+The [notebook](demo/AlphaNovo.ipynb) installs AlphaNovo and sequences three spectra from a muscle biopsy.
+You can also supply your own file. The notebook then uses saved reports to identify a cell line from a single
+Thermo run and find a tau splice form in astronaut muscle.
 
 For your own reference, replace `--human` with `--fasta lab.fasta`. You can also start from existing
 predictions (`.csv` or `.csv.gz`) and compare them with a previous search.
