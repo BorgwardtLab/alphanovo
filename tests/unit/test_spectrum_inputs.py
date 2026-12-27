@@ -248,8 +248,16 @@ def test_auto_rejects_a_mix_of_spectra_with_and_without_windows(write_library):
 
 
 def test_unknown_precursor_match_mode_is_rejected(write_library):
-    with pytest.raises(ValueError, match=r"precursor_match_mode must be one of .*'PPM'"):
+    with pytest.raises(ValueError, match=r"precursor_match_mode must be one of \('auto', 'ppm', 'window'\), got 'PPM'"):
         check_inference_inputs(inference_config("PPM"), [write_library("run.hdf", [2], [0.7])])
+
+
+def test_file_limit_that_leaves_no_file_is_rejected(write_library):
+    config = inference_config("auto")
+    config.data.limit_loaded_files = 0
+
+    with pytest.raises(ValueError, match=r"data\.limit_loaded_files=0 leaves no file"):
+        check_inference_inputs(config, [write_library("run.hdf", [2], [0.7])])
 
 
 def test_files_without_charges_are_left_out(write_library, caplog):
@@ -267,7 +275,9 @@ def test_missing_input_is_rejected(write_library, tmp_path):
     link = tmp_path / "absent.hdf"
     link.symlink_to(tmp_path / "moved.hdf")
 
-    with pytest.raises(FileNotFoundError, match=r"No raw, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"):
+    with pytest.raises(
+        FileNotFoundError, match=r"No Thermo raw, Bruker \.d, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"
+    ):
         check_inference_inputs(inference_config("auto"), [link, write_library("run.hdf", [2], [0.7])])
 
 

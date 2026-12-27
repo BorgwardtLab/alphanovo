@@ -119,8 +119,9 @@ AlphaNovo reads Thermo and Bruker files through [alpharaw](https://github.com/Ma
 uses Thermo's library, which has its own
 [license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc).
 
-Spectra without peaks are skipped when a raw, mzML or MGF file is first read, and spectra without a precursor charge
-in every run; the log gives both numbers. If no spectrum of the raw, mzML, MGF or HDF input has a charge, the run stops.
+Spectra without peaks are skipped when a Thermo raw file, a Bruker `.d` folder, an mzML file or an MGF file is first
+read, and spectra without a precursor charge in every run; the log gives both numbers. If no spectrum of the Thermo raw,
+Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops.
 The last line of the log gives the number of sequenced spectra, how many have a best candidate with a `calibrated_score` of at
 least 0.9, and the path of the predictions.
 

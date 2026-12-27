@@ -188,21 +188,22 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     IsolationWindowMissing
         If ``auto`` finds isolation windows for only some of the spectra.
     ValueError
-        If ``inference.precursor_match_mode`` is unknown.
+        If ``inference.precursor_match_mode`` is unknown, or ``data.limit_loaded_files`` leaves no file.
     """
+    validate_precursor_match_mode(config.inference.precursor_match_mode, allow_auto=True)
     auto = config.inference.precursor_match_mode == "auto"
-    if not auto:
-        validate_precursor_match_mode(config.inference.precursor_match_mode)
     if config.data.dataset_type == "streaming":
         return peak_paths
 
     unreadable = [path for path in peak_paths if not path.is_file() or path.suffix.lower() not in VALID_HDF_SUFFIXES]
     if unreadable:
         raise FileNotFoundError(
-            f"No raw, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
+            f"No Thermo raw, Bruker .d, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
             "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
         )
     hdf_files = sorted(peak_paths)[: config.data.limit_loaded_files]
+    if not hdf_files:
+        raise ValueError(f"data.limit_loaded_files={config.data.limit_loaded_files} leaves no file to sequence.")
     counts = pd.DataFrame([_count_spectra(hdf_file, windows=auto) for hdf_file in hdf_files])
     uncharged = counts["charged"] == 0
     uncharged_runs = ", ".join(f"{row.path.stem} ({row.spectra} spectra)" for row in counts[uncharged].itertuples())

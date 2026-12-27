@@ -22,17 +22,17 @@ def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
     precursor_extra = precursor_extra or {}
     precursor_df = pd.DataFrame(
         {
-            "sequence": ["PEPTIDE"],
+            "sequence": "PEPTIDE",
             "charge": [2],
-            "precursor_mz_observed": [500.0],
-            "rt": [10.0],
-            "rt_norm": [0.5],
-            "mods": [""],
-            "mod_sites": [""],
-            "nAA": [7],
+            "precursor_mz_observed": 500.0,
+            "rt": 10.0,
+            "rt_norm": 0.5,
+            "mods": "",
+            "mod_sites": "",
+            "nAA": 7,
             "spec_idx": [0],
-            "flat_frag_start_idx": [0],
-            "flat_frag_stop_idx": [2],
+            "flat_frag_start_idx": 0,
+            "flat_frag_stop_idx": 2,
             **precursor_extra,
         }
     )
@@ -475,6 +475,28 @@ def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> N
     # No fabrication: requesting iso loading on a source without the columns fails loudly.
     with pytest.raises(IsolationWindowMissing):
         InMemoryDataset([str(no_iso)], is_preprocessed=True, load_isolation_windows=True)
+
+
+def test_in_memory_dataset_reads_isolation_windows_stored_as_text(tmp_path) -> None:
+    """Text that is no number becomes NaN, so it cannot stop the loading of a spectrum that is not sequenced."""
+    path = tmp_path / "text_windows.hdf"
+    _write_minimal_hdf(
+        path,
+        {
+            "charge": [2, 0],
+            "spec_idx": [0, 1],
+            "isolation_window_target_mz": [500.1, 500.1],
+            "isolation_window_lower_offset": ["0.7", "N/A"],
+            "isolation_window_upper_offset": [0.6, 0.6],
+        },
+    )
+
+    dataset = InMemoryDataset(
+        [str(path)], is_preprocessed=True, load_isolation_windows=True, skip_unavailable_charge=True
+    )
+
+    assert len(dataset) == 1
+    assert dataset[0]["isolation_window_lower_offset"] == 0.7
 
 
 def test_spectra_dataset(test_data) -> None:
