@@ -77,9 +77,10 @@ def read_spectrum_files(
 ) -> list[Path]:
     """Read spectrum files into HDF spectral libraries under ``cache_dir``.
 
-    An input whose library exists and is newer than its data files is not read again. Each library
-    is written under a temporary name and moved into place, so processes that start
-    together, such as the ranks of a distributed run, never load a partial file.
+    A library is named after the whole file name, so a later call with ``run.mgf`` does not reuse
+    the library of ``run.mzML``. An input whose library exists and is newer than its data files is
+    not read again. Each library is written under a temporary name and moved into place, so
+    processes that start together, such as the ranks of a distributed run, never load a partial file.
 
     Parameters
     ----------
@@ -95,12 +96,12 @@ def read_spectrum_files(
     Returns
     -------
     list[pathlib.Path]
-        One ``<stem>.hdf`` per input file, in input order.
+        One ``<file name>.hdf`` per input file, in input order.
 
     Raises
     ------
     ValueError
-        If two input files share a stem and would share a library.
+        If two input files share a stem, such as one run in two formats.
     """
     stem_counts = Counter(file.stem for file in spectrum_files)
     stems_repeated = sorted(stem for stem, count in stem_counts.items() if count > 1)
@@ -112,7 +113,7 @@ def read_spectrum_files(
     cache_dir.mkdir(parents=True, exist_ok=True)
     hdf_files = []
     for spectrum_file in spectrum_files:
-        hdf_file = cache_dir / f"{spectrum_file.stem}.hdf"
+        hdf_file = cache_dir / f"{spectrum_file.name}.hdf"
         hdf_files.append(hdf_file)
         reader = SPECTRUM_FILE_READERS[spectrum_file.suffix.lower()]
         data_modified_time = max(file.stat().st_mtime for file in reader.data_files(spectrum_file))
@@ -122,7 +123,7 @@ def read_spectrum_files(
         with tempfile.TemporaryDirectory(dir=cache_dir) as staging:
             options = {"spec_idx_by_position": mgf_spec_idx_by_position} if reader is MGFParser else {}
             reader.process_single_file(spectrum_file, Path(staging), mode=ConversionMode.SPECTRA_ONLY, **options)
-            os.replace(Path(staging) / hdf_file.name, hdf_file)
+            os.replace(Path(staging) / f"{spectrum_file.stem}.hdf", hdf_file)
     return hdf_files
 
 

@@ -97,9 +97,9 @@ alphanovo-inference \
   inference.output_path=outputs/inference
 ```
 
-AlphaNovo saves the spectra to `<output_path>/spectra/<name>.hdf` and reuses that file in later runs, until the source
+AlphaNovo saves the spectra to `<output_path>/spectra/<file name>.hdf` and reuses that file in later runs, until the source
 file changes. With `inference.mgf_spec_idx_by_position=true` the spectra go to
-`<output_path>/spectra/by_position/<name>.hdf`. If a directory contains the same run in two formats, remove one of them.
+`<output_path>/spectra/by_position/<file name>.hdf`. If a directory contains the same run in two formats, remove one of them.
 
 Thermo and Bruker runs have to be DDA. AlphaNovo stops with an error if it finds DIA or targeted scans. MGF files don't
 include isolation windows, so add `inference.precursor_match_mode=ppm` when you use them.
