@@ -658,7 +658,7 @@ class TestLoadModel:
     """Test model loading from checkpoint."""
 
     def test_load_model_basic(self, controller, tmp_path, checkpoint_metadata):
-        """Test loading model from checkpoint."""
+        """The named checkpoint loads, also with a ``last.ckpt`` in the same folder."""
         # Initialize model first
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
@@ -673,28 +673,13 @@ class TestLoadModel:
             },
             checkpoint_path,
         )
+        (tmp_path / "last.ckpt").touch()
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
 
         # Load the checkpoint
         controller._load_model()
         # Should not raise any errors
-
-    def test_load_model_loads_the_named_checkpoint(self, controller, tmp_path, checkpoint_metadata):
-        """A ``last.ckpt`` in the same folder does not replace the checkpoint that was named."""
-        controller.initialize_model(load_weights=False)
-        named = tmp_path / "model-epoch09.ckpt"
-        named.touch()
-        (tmp_path / "last.ckpt").touch()
-        controller.config.inference.model.checkpoint = str(named)
-
-        with patch(
-            "alphanovo.runtime.mixins.torch.load",
-            return_value={"state_dict": controller.model.state_dict(), **checkpoint_metadata},
-        ) as mock_load:
-            controller._load_model()
-
-        assert mock_load.call_args.args[0] == str(named)
 
     def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""

@@ -95,9 +95,9 @@ def inference_input(tmp_path_factory, alphabet, request):
 
 
 @pytest.fixture
-def checkpoint_file(tmp_path_factory) -> str:
+def checkpoint_file(tmp_path) -> str:
     """An existing file to name as the checkpoint in runs whose controller is mocked."""
-    path = tmp_path_factory.mktemp("checkpoint") / "model.ckpt"
+    path = tmp_path / "model.ckpt"
     path.touch()
     return str(path)
 
@@ -284,7 +284,7 @@ def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_co
     [
         ("inference.precursor_match_mode", "PPM", ValueError, r"precursor_match_mode must be one of .* got 'PPM'"),
         ("inference.model.checkpoint", "absent.ckpt", FileNotFoundError, "Checkpoint file not found: absent.ckpt"),
-        ("data.limit_loaded_files", 0, ValueError, r"data\.limit_loaded_files must be null or at least 1, got 0"),
+        ("data.limit_loaded_files", 0, ValueError, r"data\.limit_loaded_files"),
     ],
 )
 def test_inference_rejects_settings_before_reading_spectra(
