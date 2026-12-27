@@ -450,8 +450,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             training_config=resolved_config.training,
             trainer=trainer,
         )
-        checkpoint_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
-        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        checkpoint = torch.load(self.config.inference.model.checkpoint, map_location="cpu", weights_only=False)
         destination = Path(output_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         torch.save(checkpoint_with_head(checkpoint, head), destination)

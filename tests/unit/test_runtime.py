@@ -540,34 +540,6 @@ class TestPredictionBlocks:
         )
 
 
-class TestGetLatestCheckpoint:
-    """Test latest checkpoint retrieval."""
-
-    def test_get_latest_checkpoint_single(self, tmp_path):
-        """Test getting latest checkpoint when only one exists."""
-        checkpoint = tmp_path / "last.ckpt"
-        checkpoint.touch()
-
-        result = ModelController._get_latest_checkpoint(checkpoint)
-        assert result == str(checkpoint)
-
-    def test_get_latest_checkpoint_multiple_versions(self, tmp_path):
-        """Test getting latest checkpoint with multiple versions."""
-        # Create multiple versions
-        (tmp_path / "last.ckpt").touch()
-        (tmp_path / "last-v1.ckpt").touch()
-        (tmp_path / "last-v2.ckpt").touch()
-
-        result = ModelController._get_latest_checkpoint(tmp_path / "last.ckpt")
-        # Should return the second-to-last in sorted order (last-v2.ckpt)
-        assert "last-v2.ckpt" in result
-
-    def test_get_latest_checkpoint_not_found(self, tmp_path):
-        """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
-        with pytest.raises(FileNotFoundError):
-            ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
-
-
 class TestIsCompiledCheckpoint:
     """Test compiled checkpoint detection."""
 
@@ -707,6 +679,22 @@ class TestLoadModel:
         # Load the checkpoint
         controller._load_model()
         # Should not raise any errors
+
+    def test_load_model_loads_the_named_checkpoint(self, controller, tmp_path, checkpoint_metadata):
+        """A ``last.ckpt`` in the same folder does not replace the checkpoint that was named."""
+        controller.initialize_model(load_weights=False)
+        named = tmp_path / "model-epoch09.ckpt"
+        named.touch()
+        (tmp_path / "last.ckpt").touch()
+        controller.config.inference.model.checkpoint = str(named)
+
+        with patch(
+            "alphanovo.runtime.mixins.torch.load",
+            return_value={"state_dict": controller.model.state_dict(), **checkpoint_metadata},
+        ) as mock_load:
+            controller._load_model()
+
+        assert mock_load.call_args.args[0] == str(named)
 
     def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""
