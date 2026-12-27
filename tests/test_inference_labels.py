@@ -253,6 +253,21 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(inference_in
     assert PREDICTION_COLUMN_BAGS not in exported
 
 
+def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_config, tmp_path):
+    config = test_config(config_name="inference")
+    config.inference.model.checkpoint = "checkpoint"
+    config.inference.peak_path = str(scans_mgf)
+    config.inference.output_path = str(tmp_path / "output")
+    config.inference.mgf_spec_idx_by_position = True
+    with patch.object(inference, "ModelController") as controller:
+        controller.return_value.predict_prepared.return_value = ([], timedelta(0))
+        inference.main.__wrapped__(config)
+
+    (library,) = controller.return_value.predict_prepared.call_args.args[0]
+    with h5py.File(library) as handle:
+        assert handle["library/precursor_df/spec_idx"][:].tolist() == [0, 2]
+
+
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
 def test_inference_output_does_not_depend_on_block_size(inference_input, test_config, alphabet, tmp_path, caplog):
     datamodule, paths = inference_input(None)

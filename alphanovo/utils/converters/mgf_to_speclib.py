@@ -239,7 +239,11 @@ class MGFParser(BaseSpectrumConverter):
                 continue
             params = spectrum.get("params", {})
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
-            scan_id = spectrum_index if spec_idx_by_position else cls._parse_scan_number(scan_value, spectrum_index)
+            if spec_idx_by_position:
+                scan_id, source_file = spectrum_index, file_path.name
+            else:
+                scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+                source_file = str(params.get("source_file", file_path.name))
             sequence = params.get("seq")
             label = cls.label_columns(
                 sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
@@ -267,9 +271,7 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    "source_file": file_path.name
-                    if spec_idx_by_position
-                    else str(params.get("source_file", file_path.name)),
+                    "source_file": source_file,
                     "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }

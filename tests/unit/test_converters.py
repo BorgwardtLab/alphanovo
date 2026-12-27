@@ -1459,17 +1459,10 @@ class TestErrorHandling:
         [(False, [7, 3], "run.raw"), (True, [0, 2], "scans.mgf")],
     )
     def test_mgf_spec_idx_by_position_identifies_spectra_by_file_and_position(
-        self, tmp_path, spec_idx_by_position, spec_idx_expected, source_file_expected
+        self, scans_mgf, tmp_path, spec_idx_by_position, spec_idx_expected, source_file_expected
     ):
-        mgf_path = tmp_path / "scans.mgf"
-        mgf_path.write_text(
-            "BEGIN IONS\nTITLE=first\nSCANS=7\nSOURCE_FILE=run.raw\nPEPMASS=500.0\nCHARGE=2+\n100.0 1.0\nEND IONS\n"
-            "BEGIN IONS\nTITLE=without peaks\nSCANS=5\nSOURCE_FILE=run.raw\nPEPMASS=550.0\nCHARGE=2+\nEND IONS\n"
-            "BEGIN IONS\nTITLE=third\nSCANS=3\nSOURCE_FILE=run.raw\nPEPMASS=600.0\nCHARGE=2+\n200.0 1.0\nEND IONS\n"
-        )
-
         MGFParser.process_single_file(
-            mgf_path, tmp_path, mode=ConversionMode.SPECTRA_ONLY, spec_idx_by_position=spec_idx_by_position
+            scans_mgf, tmp_path, mode=ConversionMode.SPECTRA_ONLY, spec_idx_by_position=spec_idx_by_position
         )
 
         converted = SpecLibFlat()
