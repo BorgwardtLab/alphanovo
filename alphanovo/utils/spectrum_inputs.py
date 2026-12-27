@@ -190,8 +190,7 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     ValueError
         If ``inference.precursor_match_mode`` is unknown, or ``data.limit_loaded_files`` leaves no file.
     """
-    validate_precursor_match_mode(config.inference.precursor_match_mode, allow_auto=True)
-    auto = config.inference.precursor_match_mode == "auto"
+    auto = validate_precursor_match_mode(config.inference.precursor_match_mode, allow_auto=True) == "auto"
     if config.data.dataset_type == "streaming":
         return peak_paths
 

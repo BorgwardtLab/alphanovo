@@ -509,7 +509,7 @@ def _window_values_to_float(arr: np.ndarray) -> np.ndarray:
     try:
         return arr.astype(np.float64, copy=False)
     except ValueError:
-        return pd.to_numeric(arr, errors="coerce").astype(np.float64)
+        return pd.to_numeric(arr, errors="coerce")
 
 
 _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
