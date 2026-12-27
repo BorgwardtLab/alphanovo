@@ -296,7 +296,7 @@ def test_inference_rejects_settings_before_reading_spectra(
 
 
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
-def test_inference_output_does_not_depend_on_block_size(inference_input, test_config, alphabet, tmp_path, caplog):
+def test_inference_output_does_not_depend_on_block_size(inference_input, test_config, alphabet, tmp_path):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     peptides = [
@@ -330,7 +330,6 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
             inference.main.__wrapped__(config)
         assert annotate_block.call_count == 3 - spectra_per_block
         written[spectra_per_block] = tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv"
-        assert f"Sequenced 2 spectra. Results: {written[spectra_per_block]}" in caplog.text
 
     assert written[1].read_bytes() == written[2].read_bytes()
     exported = pd.read_csv(written[2])

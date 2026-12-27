@@ -257,7 +257,7 @@ class BaseSpectrumConverter(ABC):
             Name for output file
         """
         if len(precursor_list) == 0 or len(fragment_mz) == 0:
-            raise ValueError(f"No spectra with peaks to save as {output_filename}.")
+            raise ValueError("No precursor or fragment data to save.")
         if len(fragment_mz) != len(fragment_intensity):
             raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
 

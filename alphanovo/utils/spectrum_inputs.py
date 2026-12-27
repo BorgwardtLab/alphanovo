@@ -180,17 +180,15 @@ def check_inference_inputs(dataset_type: str, peak_paths: list[Path]) -> list[Pa
 
     Raises
     ------
-    FileNotFoundError
-        If one of ``peak_paths`` is not an HDF library.
     InputFileError
-        If no spectrum has a precursor charge.
+        If one of ``peak_paths`` is not an HDF library, or no spectrum has a precursor charge.
     """
     if dataset_type == "streaming":
         return peak_paths
 
     unreadable = [path for path in peak_paths if not path.is_file() or path.suffix.lower() not in VALID_HDF_SUFFIXES]
     if unreadable:
-        raise FileNotFoundError(
+        raise InputFileError(
             f"No Thermo raw, Bruker .d, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
             "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
         )
@@ -204,8 +202,7 @@ def check_inference_inputs(dataset_type: str, peak_paths: list[Path]) -> list[Pa
             uncharged_runs.append(f"{hdf_file.stem} ({len(charge)} spectra)")
     if not charged_files:
         raise InputFileError(
-            f"No spectrum has a precursor charge, so none can be sequenced: {', '.join(uncharged_runs)}. "
-            "Export the spectra again with their charges."
+            f"No spectrum has a precursor charge, so none can be sequenced: {', '.join(uncharged_runs)}."
         )
     if uncharged_runs:
         logger.warning(f"Skipped files in which no spectrum has a precursor charge: {', '.join(uncharged_runs)}")

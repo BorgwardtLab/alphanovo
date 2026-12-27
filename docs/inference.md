@@ -127,10 +127,10 @@ uses Thermo's library, which has its own
 [license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc).
 
 Spectra without peaks are skipped when a Thermo raw file, a Bruker `.d` folder, an mzML file or an MGF file is first
-read, and spectra without a precursor charge in every run; the log gives both numbers. If no spectrum of the Thermo raw,
-Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops. A file in which every spectrum is without peaks is
-left out with a warning, and the run stops if no file is left.
-The last line of the log gives the number of sequenced spectra and the path of the predictions.
+read, and spectra without a precursor charge in every run. The log gives both numbers. If no spectrum of the Thermo raw,
+Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops. A Thermo raw, Bruker `.d`, mzML or MGF file in which
+every spectrum is without peaks is left out with a warning, and the run stops if no file is left. HDF input is not
+checked for peaks.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and

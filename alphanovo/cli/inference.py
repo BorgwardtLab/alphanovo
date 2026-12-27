@@ -124,24 +124,20 @@ def main(config: DictConfig) -> None:
     output_path.mkdir(parents=True, exist_ok=True)
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")
     top_beams = []
-    spectrum_count = 0
-    csv_path = output_path / f"{name}_predictions.csv"
-    with csv_path.open("w", newline="") as csv_file:
+    with (output_path / f"{name}_predictions.csv").open("w", newline="") as csv_file:
         for index, block in enumerate(model_controller.prediction_blocks(predictions)):
             annotated, block_library = _annotate_block(block, config, model_controller.model.alphabet, speclib_flat)
             if block_library is not None:
                 speclib_writer.write(block_library)
-            best = annotated[annotated["beam_rank"] == 0]
-            spectrum_count += len(best)
             if config.inference.compute_metrics:
-                top_beams.append(best[best.columns.intersection(DATASET_METRIC_COLUMNS)])
+                metric_columns = annotated.columns.intersection(DATASET_METRIC_COLUMNS)
+                top_beams.append(annotated.loc[annotated["beam_rank"] == 0, metric_columns])
             annotated.to_csv(csv_file, header=index == 0, index=False)
-            del block, annotated, best, block_library
+            del block, annotated, block_library
 
     if top_beams:
         metrics = model_controller.compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
         format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
-    logger.info(f"Sequenced {spectrum_count} spectra. Results: {csv_path.resolve()}")
 
 
 if __name__ == "__main__":

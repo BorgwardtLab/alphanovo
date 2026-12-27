@@ -234,7 +234,7 @@ def test_missing_input_is_rejected(tmp_path):
     link.symlink_to(tmp_path / "moved.hdf")
 
     with pytest.raises(
-        FileNotFoundError, match=r"No Thermo raw, Bruker \.d, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"
+        InputFileError, match=r"No Thermo raw, Bruker \.d, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"
     ):
         check_inference_inputs("in_memory", [link, SMALL_HDF])
 
