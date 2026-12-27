@@ -183,6 +183,7 @@ class MGFParser(BaseSpectrumConverter):
         output_folder: Path,
         *,
         mode: ConversionMode = ConversionMode.LABELED,
+        spec_idx_by_position: bool = False,
     ) -> int:
         """Process a single MGF file and save the result.
 
@@ -195,6 +196,13 @@ class MGFParser(BaseSpectrumConverter):
         mode : ConversionMode, optional
             Preserve valid labels and reject invalid labels in the default
             ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        spec_idx_by_position : bool, optional
+            Identify every spectrum by this file and its zero-based position in it:
+            ``spec_idx`` is the position and ``source_file`` the name of the MGF file.
+            By default ``spec_idx`` is the value of ``SCANS``, or of ``TITLE`` in a
+            spectrum without ``SCANS``, when that value is a number or contains
+            ``Index=<number>``, and the position otherwise. ``source_file`` is by default
+            the ``SOURCE_FILE`` of the spectrum, or the name of the MGF file without one.
 
         Returns
         -------
@@ -230,7 +238,7 @@ class MGFParser(BaseSpectrumConverter):
                 continue
             params = spectrum.get("params", {})
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
-            scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+            scan_id = spectrum_index if spec_idx_by_position else cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
             label = cls.label_columns(
                 sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
@@ -258,7 +266,9 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    "source_file": str(params.get("source_file", file_path.name)),
+                    "source_file": file_path.name
+                    if spec_idx_by_position
+                    else str(params.get("source_file", file_path.name)),
                     "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }

@@ -104,7 +104,9 @@ def main(config: DictConfig) -> None:
     _validate_config(config)
     output_path = Path(config.inference.output_path)
     peak_paths, name, read_from_spectrum_files = resolve_spectrum_inputs(
-        config.inference.peak_path, output_path / "spectra"
+        config.inference.peak_path,
+        output_path / "spectra",
+        mgf_spec_idx_by_position=config.inference.mgf_spec_idx_by_position,
     )
     if read_from_spectrum_files and config.data.dataset_type != "in_memory":
         logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")

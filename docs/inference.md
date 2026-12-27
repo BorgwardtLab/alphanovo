@@ -99,7 +99,8 @@ alphanovo-inference \
 ```
 
 AlphaNovo saves the spectra to `<output_path>/spectra/<name>.hdf` and reuses that file in later runs, until the source
-file changes. If a directory contains the same run in two formats, remove one of them.
+file changes. With `inference.mgf_spec_idx_by_position=true` the spectra go to
+`<output_path>/spectra/by_position/<name>.hdf`. If a directory contains the same run in two formats, remove one of them.
 
 Thermo and Bruker runs have to be DDA. AlphaNovo stops with an error if it finds DIA or targeted scans.
 
@@ -125,7 +126,11 @@ least 0.9, and the path of the predictions.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
-`spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
+`spec_idx` identify the spectrum as the converter stored them. For MGF input `spec_idx` is the
+value of `SCANS`, or of `TITLE` in a spectrum without `SCANS`, when that value is a number or contains
+`Index=<number>`, and the zero-based position in the file otherwise.
+`inference.mgf_spec_idx_by_position=true` takes the position as `spec_idx` and the name of the MGF
+file as `source_file` for every spectrum. `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes

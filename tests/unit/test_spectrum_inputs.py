@@ -159,6 +159,28 @@ def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
     assert hdf_files[0].stat().st_mtime_ns == modified_ns
 
 
+def test_read_spectrum_files_keeps_one_library_per_mgf_numbering(tmp_path):
+    mgf_file = tmp_path / "scans.mgf"
+    mgf_file.write_text(
+        "BEGIN IONS\nSCANS=7\nPEPMASS=500.0\nCHARGE=2+\n100.0 1.0\nEND IONS\n"
+        "BEGIN IONS\nSCANS=3\nPEPMASS=600.0\nCHARGE=2+\n200.0 1.0\nEND IONS\n"
+    )
+    cache_dir = tmp_path / "spectra"
+
+    (by_scan,) = read_spectrum_files([mgf_file], cache_dir)
+    modified_ns = by_scan.stat().st_mtime_ns
+    (by_position,) = read_spectrum_files([mgf_file], cache_dir, mgf_spec_idx_by_position=True)
+
+    assert read_spectrum_files([mgf_file], cache_dir) == [by_scan]
+    assert by_scan.stat().st_mtime_ns == modified_ns
+    spec_idx = []
+    for hdf_file in (by_scan, by_position):
+        spectra = SpecLibFlat()
+        spectra.load_hdf(str(hdf_file))
+        spec_idx.append(spectra.precursor_df["spec_idx"].tolist())
+    assert spec_idx == [[7, 3], [0, 1]]
+
+
 def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, tmp_path):
     cache_dir = tmp_path / "spectra"
     source = spectrum_dir / "small.mzML"

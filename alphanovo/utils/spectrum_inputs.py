@@ -78,7 +78,9 @@ def _is_spectrum_input(path: Path) -> bool:
     return reader is not None and reader.is_input(path)
 
 
-def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Path]:
+def read_spectrum_files(
+    spectrum_files: list[Path], cache_dir: Path, *, mgf_spec_idx_by_position: bool = False
+) -> list[Path]:
     """Read spectrum files into HDF spectral libraries under ``cache_dir``.
 
     An input whose library exists and is newer than its data files is not read again. Each library
@@ -91,6 +93,10 @@ def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Pat
         Raw, Bruker ``.d``, mzML or MGF files with distinct stems.
     cache_dir : pathlib.Path
         Directory for the HDF libraries, created if missing.
+    mgf_spec_idx_by_position : bool, optional
+        Number the spectra of MGF files by their position in the file. The libraries of
+        such a call go to ``cache_dir/by_position``, so a library with the other numbering
+        is not reused.
 
     Returns
     -------
@@ -107,6 +113,8 @@ def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Pat
     if stems_repeated:
         raise ValueError(f"Spectrum files must have distinct names without extension; repeated: {stems_repeated}")
 
+    if mgf_spec_idx_by_position:
+        cache_dir = cache_dir / "by_position"
     cache_dir.mkdir(parents=True, exist_ok=True)
     hdf_files = []
     for spectrum_file in spectrum_files:
@@ -118,12 +126,15 @@ def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Pat
             logger.info(f"Using spectra of {spectrum_file.name} read earlier: {hdf_file}")
             continue
         with tempfile.TemporaryDirectory(dir=cache_dir) as staging:
-            reader.process_single_file(spectrum_file, Path(staging), mode=ConversionMode.SPECTRA_ONLY)
+            options = {"spec_idx_by_position": mgf_spec_idx_by_position} if reader is MGFParser else {}
+            reader.process_single_file(spectrum_file, Path(staging), mode=ConversionMode.SPECTRA_ONLY, **options)
             os.replace(Path(staging) / hdf_file.name, hdf_file)
     return hdf_files
 
 
-def resolve_spectrum_inputs(peak_path: str | Path, cache_dir: Path) -> tuple[list[Path], str, bool]:
+def resolve_spectrum_inputs(
+    peak_path: str | Path, cache_dir: Path, *, mgf_spec_idx_by_position: bool = False
+) -> tuple[list[Path], str, bool]:
     """Resolve an inference input of any supported format to paths the datasets load.
 
     Parameters
@@ -133,6 +144,8 @@ def resolve_spectrum_inputs(peak_path: str | Path, cache_dir: Path) -> tuple[lis
         :func:`alphanovo.utils.io.resolve_peak_paths` accepts.
     cache_dir : pathlib.Path
         Directory for the HDF libraries read from these files.
+    mgf_spec_idx_by_position : bool, optional
+        Number the spectra of MGF files by their position in the file.
 
     Returns
     -------
@@ -143,7 +156,8 @@ def resolve_spectrum_inputs(peak_path: str | Path, cache_dir: Path) -> tuple[lis
     spectrum_files = find_spectrum_files(peak_path)
     if not spectrum_files:
         return *resolve_peak_paths(peak_path), False
-    return read_spectrum_files(spectrum_files, cache_dir), Path(peak_path).stem, True
+    hdf_files = read_spectrum_files(spectrum_files, cache_dir, mgf_spec_idx_by_position=mgf_spec_idx_by_position)
+    return hdf_files, Path(peak_path).stem, True
 
 
 def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[Path]:

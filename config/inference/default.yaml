@@ -14,6 +14,11 @@ precursor_mass_tol: 50  # ppm
 precursor_match_mode: auto
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
+# Identity of spectra read from MGF files. false takes spec_idx from SCANS, or from TITLE
+# in a spectrum without SCANS, when that value is a number or contains Index=<number>, and
+# the position in the file otherwise. true takes the zero-based position in the file as
+# spec_idx and the name of the MGF file as source_file for every spectrum.
+mgf_spec_idx_by_position: false
 # The minimum length of predicted peptides.
 min_peptide_len: 6
 
