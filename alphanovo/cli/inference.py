@@ -19,7 +19,6 @@ from alphanovo.runtime.mixins import DATASET_METRIC_COLUMNS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
-    PREDICTION_COLUMN_CALIBRATED_SCORE,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     format_metrics,
@@ -36,7 +35,6 @@ from alphanovo.utils.window_metadata import validate_precursor_match_mode
 # The Hydra configs: config/ of a source checkout, reached through the alphanovo/config symlink,
 # or the copy that ships inside the installed package.
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
-CONFIDENT_SCORE_MIN = 0.9
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -127,7 +125,6 @@ def main(config: DictConfig) -> None:
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")
     top_beams = []
     spectrum_count = 0
-    confident_count = None
     csv_path = output_path / f"{name}_predictions.csv"
     with csv_path.open("w", newline="") as csv_file:
         for index, block in enumerate(model_controller.prediction_blocks(predictions)):
@@ -136,9 +133,6 @@ def main(config: DictConfig) -> None:
                 speclib_writer.write(block_library)
             best = annotated[annotated["beam_rank"] == 0]
             spectrum_count += len(best)
-            if PREDICTION_COLUMN_CALIBRATED_SCORE in best:
-                confident = best[PREDICTION_COLUMN_CALIBRATED_SCORE] >= CONFIDENT_SCORE_MIN
-                confident_count = (confident_count or 0) + int(confident.sum())
             if config.inference.compute_metrics:
                 top_beams.append(best[best.columns.intersection(DATASET_METRIC_COLUMNS)])
             annotated.to_csv(csv_file, header=index == 0, index=False)
@@ -147,11 +141,7 @@ def main(config: DictConfig) -> None:
     if top_beams:
         metrics = model_controller.compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
         format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
-    if confident_count is None:
-        confidence = "no calibrated_score, because the checkpoint has no confidence head"
-    else:
-        confidence = f"{confident_count} with a best candidate of calibrated_score >= {CONFIDENT_SCORE_MIN}"
-    logger.info(f"Sequenced {spectrum_count} spectra, {confidence}. Results: {csv_path.resolve()}")
+    logger.info(f"Sequenced {spectrum_count} spectra. Results: {csv_path.resolve()}")
 
 
 if __name__ == "__main__":

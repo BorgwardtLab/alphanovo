@@ -331,8 +331,7 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
             inference.main.__wrapped__(config)
         assert annotate_block.call_count == 3 - spectra_per_block
         written[spectra_per_block] = tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv"
-        summary = "Sequenced 2 spectra, 1 with a best candidate of calibrated_score >= 0.9. Results: "
-        assert f"{summary}{written[spectra_per_block]}" in caplog.text
+        assert f"Sequenced 2 spectra. Results: {written[spectra_per_block]}" in caplog.text
 
     assert written[1].read_bytes() == written[2].read_bytes()
     exported = pd.read_csv(written[2])
