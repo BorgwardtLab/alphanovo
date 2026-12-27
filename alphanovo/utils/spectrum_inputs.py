@@ -8,7 +8,6 @@ from pathlib import Path
 import h5py
 import numpy as np
 from loguru import logger
-from omegaconf import DictConfig
 
 from alphanovo.dataset.spectra_utils import VALID_HDF_SUFFIXES
 from alphanovo.errors import InputFileError
@@ -155,13 +154,13 @@ def resolve_spectrum_inputs(
     return hdf_files, Path(peak_path).stem, True
 
 
-def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[Path]:
+def check_inference_inputs(dataset_type: str, peak_paths: list[Path]) -> list[Path]:
     """Check the spectra before the model loads. Streamed Arrow data is not checked.
 
     Parameters
     ----------
-    config : omegaconf.DictConfig
-        Inference configuration.
+    dataset_type : str
+        The ``data.dataset_type`` of the run.
     peak_paths : list[pathlib.Path]
         HDF libraries, or the Arrow split directory of a streamed data set.
 
@@ -177,7 +176,7 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     InputFileError
         If no spectrum has a precursor charge.
     """
-    if config.data.dataset_type == "streaming":
+    if dataset_type == "streaming":
         return peak_paths
 
     unreadable = [path for path in peak_paths if not path.is_file() or path.suffix.lower() not in VALID_HDF_SUFFIXES]

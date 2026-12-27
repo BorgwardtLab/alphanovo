@@ -89,15 +89,6 @@ def _source_spectra(test_dataset: BaseSpectraDataset, config: DictConfig) -> Spe
     return None
 
 
-def _log_summary(spectrum_count: int, confident_count: int | None, csv_path: Path) -> None:
-    """Report the sequenced spectra, how many have a confident best candidate, and where the results are."""
-    if confident_count is None:
-        confidence = "no calibrated_score, because the checkpoint has no confidence head"
-    else:
-        confidence = f"{confident_count} with a best candidate of calibrated_score >= {CONFIDENT_SCORE_MIN}"
-    logger.info(f"Sequenced {spectrum_count} spectra, {confidence}. Results: {csv_path.resolve()}")
-
-
 @hydra.main(version_base="1.3", config_path=str(CONFIG_DIR), config_name="inference")
 def main(config: DictConfig) -> None:
     """
@@ -118,7 +109,7 @@ def main(config: DictConfig) -> None:
     if read_from_spectrum_files and config.data.dataset_type != "in_memory":
         logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")
         config.data.dataset_type = "in_memory"
-    peak_paths = check_inference_inputs(config, peak_paths)
+    peak_paths = check_inference_inputs(config.data.dataset_type, peak_paths)
     model_controller = ModelController(config)
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     model_controller.prepare_inference()
@@ -156,7 +147,11 @@ def main(config: DictConfig) -> None:
     if top_beams:
         metrics = model_controller.compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
         format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
-    _log_summary(spectrum_count, confident_count, csv_path)
+    if confident_count is None:
+        confidence = "no calibrated_score, because the checkpoint has no confidence head"
+    else:
+        confidence = f"{confident_count} with a best candidate of calibrated_score >= {CONFIDENT_SCORE_MIN}"
+    logger.info(f"Sequenced {spectrum_count} spectra, {confidence}. Results: {csv_path.resolve()}")
 
 
 if __name__ == "__main__":

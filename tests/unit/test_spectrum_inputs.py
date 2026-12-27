@@ -1,6 +1,7 @@
 """Tests for reading raw, mzML and MGF inference inputs without a separate conversion step."""
 
 import os
+import shutil
 from pathlib import Path
 
 import h5py
@@ -8,7 +9,6 @@ import numpy as np
 import pandas as pd
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
-from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.errors import AcquisitionNotDataDependent, InputFileError
@@ -53,23 +53,6 @@ def spectrum_dir(tmp_path) -> Path:
     (directory / "small.mzML").symlink_to(SMALL_MZML)
     (directory / "notes.txt").write_text("not spectra")
     return directory
-
-
-@pytest.fixture
-def write_library(tmp_path):
-    """Write a library that holds only the precursor charges of its spectra."""
-
-    def write(name: str, charges: list[float]) -> Path:
-        path = tmp_path / name
-        with h5py.File(path, "w") as handle:
-            handle["library/precursor_df/charge"] = charges
-        return path
-
-    return write
-
-
-def inference_config(dataset_type: str = "in_memory") -> DictConfig:
-    return OmegaConf.create({"data": {"dataset_type": dataset_type}})
 
 
 def test_precursor_table_maps_scan_metadata_to_library_columns(scans):
@@ -159,12 +142,14 @@ def test_read_spectrum_files_keeps_one_library_per_mgf_numbering(scans_mgf, tmp_
     assert by_position == cache_dir / "by_position" / "scans.mgf.hdf"
     assert read_spectrum_files([scans_mgf], cache_dir) == [by_scan]
     assert by_scan.stat().st_mtime_ns == modified_ns
-    spec_idx = []
+    precursors = []
     for hdf_file in (by_scan, by_position):
         spectra = SpecLibFlat()
         spectra.load_hdf(str(hdf_file))
-        spec_idx.append(spectra.precursor_df["spec_idx"].tolist())
-    assert spec_idx == [[7, 3], [0, 2]]
+        precursors.append(spectra.precursor_df)
+    assert [table["spec_idx"].tolist() for table in precursors] == [[7, 3], [0, 2]]
+    assert [table["source_file"].unique().tolist() for table in precursors] == [["run.raw"], ["scans.mgf"]]
+    assert [table["spectrum_title"].tolist() for table in precursors] == [["first", "third"]] * 2
 
 
 def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, tmp_path):
@@ -221,17 +206,18 @@ def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
     assert not (tmp_path / "spectra").exists()
 
 
-def test_files_without_charges_are_left_out(write_library, caplog):
-    uncharged = write_library("uncharged.hdf", [np.nan, 0])
-    run = write_library("run.hdf", [2])
+def test_files_without_charges_are_left_out(tmp_path, caplog):
+    uncharged = tmp_path / "uncharged.hdf"
+    with h5py.File(uncharged, "w") as handle:
+        handle["library/precursor_df/charge"] = [np.nan, 0]
 
-    assert check_inference_inputs(inference_config(), [uncharged, run]) == [run]
+    assert check_inference_inputs("in_memory", [uncharged, SMALL_HDF]) == [SMALL_HDF]
     assert "no spectrum has a precursor charge: uncharged (2 spectra)" in caplog.text
     with pytest.raises(InputFileError, match=r"none can be sequenced: uncharged \(2 spectra\)"):
-        check_inference_inputs(inference_config(), [uncharged])
+        check_inference_inputs("in_memory", [uncharged])
 
 
-def test_missing_input_is_rejected(write_library, tmp_path):
+def test_missing_input_is_rejected(tmp_path):
     """A broken link next to a valid library stops the run instead of leaving its spectra out."""
     link = tmp_path / "absent.hdf"
     link.symlink_to(tmp_path / "moved.hdf")
@@ -239,19 +225,19 @@ def test_missing_input_is_rejected(write_library, tmp_path):
     with pytest.raises(
         FileNotFoundError, match=r"No Thermo raw, Bruker \.d, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"
     ):
-        check_inference_inputs(inference_config(), [link, write_library("run.hdf", [2])])
+        check_inference_inputs("in_memory", [link, SMALL_HDF])
 
 
-def test_linked_libraries_keep_their_name(write_library, tmp_path):
+def test_linked_libraries_keep_their_name(tmp_path):
     """The dataset recognizes HDF files by their suffix, which the target of a link can lack."""
     link = tmp_path / "run.hdf"
-    link.symlink_to(write_library("blob", [2]))
+    link.symlink_to(shutil.copy(SMALL_HDF, tmp_path / "blob"))
 
-    assert check_inference_inputs(inference_config(), [link]) == [link]
+    assert check_inference_inputs("in_memory", [link]) == [link]
 
 
 def test_streamed_input_is_not_checked(tmp_path):
-    assert check_inference_inputs(inference_config(dataset_type="streaming"), [tmp_path]) == [tmp_path]
+    assert check_inference_inputs("streaming", [tmp_path]) == [tmp_path]
 
 
 @pytest.mark.parametrize(("version", "expected"), [("8.0.34", True), ("10.0.1", True), ("6.0.36", False)])

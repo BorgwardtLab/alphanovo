@@ -13,6 +13,7 @@ import torch
 from datasets import DatasetInfo
 from omegaconf import OmegaConf
 from pyarrow import ipc
+from pyprojroot import here
 
 from alphanovo.cli import inference
 from alphanovo.model.alphanovo import AlphaNovo
@@ -25,6 +26,8 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
 from scripts import evaluate_per_file
+
+CHECKPOINT_FILE = str(here() / "tests/test_data/tiny_alphanovo.ckpt")
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
@@ -92,14 +95,6 @@ def inference_input(tmp_path_factory, alphabet, request):
         return datamodule, source_paths
 
     return create
-
-
-@pytest.fixture
-def checkpoint_file(tmp_path) -> str:
-    """An existing file to name as the checkpoint in runs whose controller is mocked."""
-    path = tmp_path / "model.ckpt"
-    path.touch()
-    return str(path)
 
 
 @pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
@@ -237,9 +232,7 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
 
 
 @pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
-def test_streaming_inference_writes_decoded_candidates_without_bags(
-    inference_input, test_config, alphabet, checkpoint_file, tmp_path
-):
+def test_streaming_inference_writes_decoded_candidates_without_bags(inference_input, test_config, alphabet, tmp_path):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     tokens = alphabet.encode("AMK", "Oxidation@M", "2")
@@ -247,7 +240,7 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(
         {"source_file": ["spectra.raw"], "spec_idx": [17], "beam_rank": [0], "peptide_prediction": [tokens]}
     )
     config = test_config()
-    config.inference.model.checkpoint = checkpoint_file
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(paths[0])
     config.inference.output_path = str(tmp_path)
     config.inference.save_speclib = False
@@ -264,9 +257,9 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(
     assert PREDICTION_COLUMN_BAGS not in exported
 
 
-def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_config, checkpoint_file, tmp_path):
+def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_config, tmp_path):
     config = test_config(config_name="inference")
-    config.inference.model.checkpoint = checkpoint_file
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(scans_mgf)
     config.inference.output_path = str(tmp_path / "output")
     config.inference.mgf_spec_idx_by_position = True
@@ -288,10 +281,10 @@ def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_co
     ],
 )
 def test_inference_rejects_settings_before_reading_spectra(
-    scans_mgf, test_config, checkpoint_file, tmp_path, setting, value, error, message
+    scans_mgf, test_config, tmp_path, setting, value, error, message
 ):
     config = test_config(config_name="inference")
-    config.inference.model.checkpoint = checkpoint_file
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(scans_mgf)
     config.inference.output_path = str(tmp_path / "output")
     OmegaConf.update(config, setting, value)
@@ -303,9 +296,7 @@ def test_inference_rejects_settings_before_reading_spectra(
 
 
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
-def test_inference_output_does_not_depend_on_block_size(
-    inference_input, test_config, alphabet, checkpoint_file, tmp_path, caplog
-):
+def test_inference_output_does_not_depend_on_block_size(inference_input, test_config, alphabet, tmp_path, caplog):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     peptides = [
@@ -321,7 +312,7 @@ def test_inference_output_does_not_depend_on_block_size(
         spec_idx=torch.tensor([1, 0, 1]),
     )
     config = test_config(config_name="inference")
-    config.inference.model.checkpoint = checkpoint_file
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(paths[0])
     config.inference.save_speclib = False
     written = {}
@@ -340,9 +331,8 @@ def test_inference_output_does_not_depend_on_block_size(
             inference.main.__wrapped__(config)
         assert annotate_block.call_count == 3 - spectra_per_block
         written[spectra_per_block] = tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv"
-        assert "Sequenced 2 spectra, 1 with a best candidate of calibrated_score >= 0.9" in caplog.text
-        assert str(written[spectra_per_block]) in caplog.text
-        caplog.clear()
+        summary = "Sequenced 2 spectra, 1 with a best candidate of calibrated_score >= 0.9. Results: "
+        assert f"{summary}{written[spectra_per_block]}" in caplog.text
 
     assert written[1].read_bytes() == written[2].read_bytes()
     exported = pd.read_csv(written[2])

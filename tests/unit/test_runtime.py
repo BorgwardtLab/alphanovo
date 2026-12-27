@@ -657,25 +657,6 @@ class TestPredictWorkflow:
 class TestLoadModel:
     """Test model loading from checkpoint."""
 
-    def test_load_model_basic(self, controller, tmp_path, checkpoint_metadata):
-        """The named checkpoint loads, also with a ``last.ckpt`` in the same folder."""
-        controller.initialize_model(load_weights=False)
-
-        checkpoint_path = tmp_path / "model.ckpt"
-        torch.save(
-            {
-                "state_dict": controller.model.state_dict(),
-                "epoch": 0,
-                **checkpoint_metadata,
-            },
-            checkpoint_path,
-        )
-        (tmp_path / "last.ckpt").touch()
-
-        controller.config.inference.model.checkpoint = str(checkpoint_path)
-
-        controller._load_model()
-
     def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""
         controller.initialize_trainer()

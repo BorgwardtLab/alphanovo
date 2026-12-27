@@ -244,9 +244,8 @@ class ThermoRawParser(BaseSpectrumConverter):
             scans_without_peaks = scans.loc[without_peaks, "scan_number"].tolist()
             raise ValueError(f"MS2 scans without peaks in {file_path}: {scans_without_peaks}")
         cls.log_spectra_without_peaks(file_path.name, int(without_peaks.sum()))
-        scans = scans[~without_peaks]
 
-        precursor_df = precursor_table(scans, file_path.name)
+        precursor_df = precursor_table(scans[~without_peaks], file_path.name)
         fragment_df = pd.DataFrame(
             {"mz": np.concatenate(fragment_mz), "intensity": np.concatenate(fragment_intensity)}, dtype=np.float64
         )
