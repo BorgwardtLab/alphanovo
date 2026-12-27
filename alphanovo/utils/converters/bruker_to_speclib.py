@@ -305,6 +305,8 @@ class BrukerParser(BaseSpectrumConverter):
             If the acquisition is not ddaPASEF.
         InputFileError
             If the folder contains no timsTOF data that can be read.
+        SpectraWithoutPeaks
+            If no precursor has a fragment peak.
         """
         logger.info(f"Reading {file_path.name}...")
         tables = read_tdf_tables(file_path)

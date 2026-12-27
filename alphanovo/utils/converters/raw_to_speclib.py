@@ -181,8 +181,10 @@ class ThermoRawParser(BaseSpectrumConverter):
         AcquisitionNotDataDependent
             If the file holds MS2 scans that are not data-dependent, as in DIA.
         ValueError
-            If the file has no MS2 scans with peaks, an MS2 scan has no peaks in ``labeled`` mode, or
+            If the file has no MS2 scans, an MS2 scan has no peaks in ``labeled`` mode, or
             an MS2 scan is a profile scan without instrument centroids.
+        SpectraWithoutPeaks
+            If no MS2 scan has peaks in ``spectra-only`` mode.
         """
         ensure_dotnet_runtime()
         # alpharaw fixes its .NET backend when imported, so the runtime has to be in place first,
