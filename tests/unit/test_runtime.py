@@ -659,11 +659,8 @@ class TestLoadModel:
 
     def test_load_model_basic(self, controller, tmp_path, checkpoint_metadata):
         """The named checkpoint loads, also with a ``last.ckpt`` in the same folder."""
-        # Initialize model first
-        controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
 
-        # Save a checkpoint
         checkpoint_path = tmp_path / "model.ckpt"
         torch.save(
             {
@@ -677,9 +674,7 @@ class TestLoadModel:
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
 
-        # Load the checkpoint
         controller._load_model()
-        # Should not raise any errors
 
     def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""

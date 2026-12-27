@@ -316,8 +316,7 @@ class BrukerParser(BaseSpectrumConverter):
 
         first_windows = tables.windows.drop_duplicates("Precursor")
         has_peaks = np.diff(fragment_starts) > 0
-        if not has_peaks.all():
-            logger.warning(f"{file_path.name}: skipped {int((~has_peaks).sum())} MS2 spectra without peaks.")
+        cls.log_spectra_without_peaks(file_path.name, int((~has_peaks).sum()))
         first_windows = first_windows[has_peaks]
         precursors = tables.precursors.loc[first_windows["Precursor"]]
 
