@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
-from lightning.pytorch.plugins.environments import SLURMEnvironment
+from lightning.pytorch.plugins.environments import LightningEnvironment, SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
@@ -193,13 +193,14 @@ class TestTrainerInitialization:
     @pytest.mark.parametrize("task_count", [None, "1"])
     def test_inference_starts_its_workers_itself_in_one_slurm_task(self, controller, monkeypatch, task_count):
         monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.setenv("SLURM_JOB_NAME", "decode")
         monkeypatch.delenv("SLURM_NTASKS", raising=False)
         if task_count:
             monkeypatch.setenv("SLURM_NTASKS", task_count)
 
         controller._initialize_inference_trainer()
 
-        assert not controller.trainer._accelerator_connector.cluster_environment.creates_processes_externally
+        assert isinstance(controller.trainer._accelerator_connector.cluster_environment, LightningEnvironment)
 
     def test_training_keeps_the_slurm_requeue(self, controller, monkeypatch):
         monkeypatch.setenv("SLURM_JOB_ID", "1")

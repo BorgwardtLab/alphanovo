@@ -559,10 +559,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         Lightning's SLURM environment leaves the workers of the configured devices to SLURM. In a job with
         one task no other worker exists, and the trainer would decode only the first worker's share of the
-        spectra, so there Lightning starts the workers itself.
+        spectra, so on one node Lightning starts the workers itself.
         """
         self.resolved_training_schedule = None
-        plugin = LightningEnvironment() if os.environ.get("SLURM_NTASKS") == "1" else None
+        single_task = self.config.compute.num_nodes == 1 and os.environ.get("SLURM_NTASKS") == "1"
+        plugin = LightningEnvironment() if single_task else None
         self.trainer = self._build_trainer(deterministic=self.config.inference.deterministic, plugin=plugin)
 
     def _resolve_training_schedule(self) -> TrainingSchedule | None:
