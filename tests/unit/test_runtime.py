@@ -1,6 +1,7 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
+import signal
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -8,6 +9,7 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
+from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
@@ -48,6 +50,7 @@ class TestInferenceConfig:
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
         assert cfg.inference.deterministic is False
+        assert cfg.compute.devices == 1
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
         assert cfg.logs.wandb.enable is False
@@ -186,6 +189,28 @@ class TestTrainerInitialization:
             assert trainer.call_args.kwargs["deterministic"] is inference_deterministic
             controller._initialize_training_trainer()
             assert trainer.call_args.kwargs["deterministic"] is not inference_deterministic
+
+    @pytest.mark.parametrize("task_count", [None, "1"])
+    def test_inference_starts_its_workers_itself_in_one_slurm_task(self, controller, monkeypatch, task_count):
+        monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.delenv("SLURM_NTASKS", raising=False)
+        if task_count:
+            monkeypatch.setenv("SLURM_NTASKS", task_count)
+
+        controller._initialize_inference_trainer()
+
+        assert not controller.trainer._accelerator_connector.cluster_environment.creates_processes_externally
+
+    def test_training_keeps_the_slurm_requeue(self, controller, monkeypatch):
+        monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.setenv("SLURM_NTASKS", "1")
+
+        controller.initialize_trainer()
+
+        environment = controller.trainer._accelerator_connector.cluster_environment
+        assert isinstance(environment, SLURMEnvironment)
+        assert environment.auto_requeue
+        assert environment.requeue_signal == signal.SIGUSR2
 
     def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
         controller._initialize_inference_trainer()

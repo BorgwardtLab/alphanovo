@@ -1,4 +1,4 @@
-devices: auto
+devices: 1
 accelerator: auto
 n_workers: 2
 num_nodes: 1

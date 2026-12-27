@@ -18,6 +18,12 @@ flash-attn is installed and the GPU is Ampere or newer. A GPU that the installed
 has no kernels for, such as a Pascal card under the CUDA 12.8 build, stops the run with an
 error that names it; pass `compute.accelerator=cpu` to run on the CPU instead.
 
+Inference decodes on one GPU, also when several are visible. `compute.devices=2` decodes on
+two GPUs with one worker each. The predictions of some spectra change with the number of
+workers and with the batch size. Inside a SLURM job with one task or without a task count,
+AlphaNovo starts the workers. With one SLURM task per GPU, started through `srun`, SLURM
+starts them, and `compute.devices` has to equal the tasks per node.
+
 Values you pass win: for example, `loaders.val_batch_size=64` sets the batch, and
 `hardware=debug` gives small inference batches. A selected `loaders=<option>` takes
 precedence over the automatic batch size. Training batch sizes come from
