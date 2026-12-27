@@ -80,7 +80,7 @@ alphanovo-inference \
   inference.output_path=outputs/run
 ```
 
-Thermo and Bruker runs have to be DDA. The first run on
+Thermo and Bruker runs have to be DDA. If you use MGF files, add `inference.precursor_match_mode=ppm`. The first run on
 a Thermo file downloads Microsoft's .NET runtime if you don't have it yet. Every spectrum needs a precursor
 charge; spectra without one are skipped. The run ends with the number of spectra it sequenced, how many have a best
 candidate with a `calibrated_score` of at least 0.9, and the path of the predictions.

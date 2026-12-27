@@ -504,14 +504,6 @@ def _decode_utf8(arr: np.ndarray) -> np.ndarray:
     return np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, (bytes, bytearray)) else x)(arr)
 
 
-def _window_values_to_float(arr: np.ndarray) -> np.ndarray:
-    """Read one isolation-window column as numbers, with ``NaN`` for text that is no number."""
-    try:
-        return arr.astype(np.float64, copy=False)
-    except ValueError:
-        return pd.to_numeric(arr, errors="coerce")
-
-
 _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "sequence": _decode_utf8,
     "mods": _decode_utf8,
@@ -522,7 +514,6 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "flat_frag_start_idx": lambda a: a.astype(int, copy=False),
     "flat_frag_stop_idx": lambda a: a.astype(int, copy=False),
     "precursor_mz": lambda a: a.astype(np.float32, copy=False),
-    **dict.fromkeys(ISOLATION_WINDOW_COLUMNS, _window_values_to_float),
 }
 
 

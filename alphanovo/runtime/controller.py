@@ -236,12 +236,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Parameters
         ----------
         config : DictConfig object
-            The alphanovo Hydra configuration. Hardware settings left as ``auto`` are filled in for this machine,
-            and ``inference.precursor_match_mode`` left as ``auto`` becomes ``window``.
+            The alphanovo Hydra configuration. Hardware settings left as ``auto`` are filled in for this machine.
         """
         resolve_hardware(config)
-        if config.inference.precursor_match_mode == "auto":
-            config.inference.precursor_match_mode = "window"
         self.config = config
         self.alphabet = Alphabet()
 

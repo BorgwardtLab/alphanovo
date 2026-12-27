@@ -7,12 +7,11 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-import pandas as pd
 from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.dataset.spectra_utils import VALID_HDF_SUFFIXES
-from alphanovo.errors import InputFileError, IsolationWindowMissing
+from alphanovo.errors import InputFileError
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.bruker_to_speclib import BrukerParser
 from alphanovo.utils.converters.labels import ConversionMode
@@ -20,11 +19,6 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.raw_to_speclib import ThermoRawParser
 from alphanovo.utils.io import resolve_peak_paths
-from alphanovo.utils.window_metadata import (
-    ISOLATION_WINDOW_COLUMNS,
-    validate_isolation_window_completeness,
-    validate_precursor_match_mode,
-)
 
 SPECTRUM_FILE_READERS: dict[str, type[BaseSpectrumConverter]] = {
     ".raw": ThermoRawParser,
@@ -161,16 +155,12 @@ def resolve_spectrum_inputs(
 
 
 def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[Path]:
-    """Check the spectra before the model loads and resolve ``inference.precursor_match_mode=auto``.
-
-    ``auto`` becomes ``window`` when every spectrum with a precursor charge has an isolation window
-    and ``ppm`` when none has. One mode applies to the whole run, so a mix is an error. Streamed
-    Arrow data is not checked and leaves ``auto`` unresolved.
+    """Check the spectra before the model loads. Streamed Arrow data is not checked.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Inference configuration, updated in place.
+        Inference configuration.
     peak_paths : list[pathlib.Path]
         HDF libraries, or the Arrow split directory of a streamed data set.
 
@@ -185,12 +175,7 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
         If one of ``peak_paths`` is not an HDF library.
     InputFileError
         If no spectrum has a precursor charge.
-    IsolationWindowMissing
-        If ``auto`` finds isolation windows for only some of the spectra.
-    ValueError
-        If ``inference.precursor_match_mode`` is unknown, or ``data.limit_loaded_files`` leaves no file.
     """
-    auto = validate_precursor_match_mode(config.inference.precursor_match_mode, allow_auto=True) == "auto"
     if config.data.dataset_type == "streaming":
         return peak_paths
 
@@ -200,45 +185,19 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
             f"No Thermo raw, Bruker .d, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
             "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
         )
-    hdf_files = sorted(peak_paths)[: config.data.limit_loaded_files]
-    if not hdf_files:
-        raise ValueError(f"data.limit_loaded_files={config.data.limit_loaded_files} leaves no file to sequence.")
-    counts = pd.DataFrame([_count_spectra(hdf_file, windows=auto) for hdf_file in hdf_files])
-    uncharged = counts["charged"] == 0
-    uncharged_runs = ", ".join(f"{row.path.stem} ({row.spectra} spectra)" for row in counts[uncharged].itertuples())
-    if uncharged.all():
+    charged_files, uncharged_runs = [], []
+    for hdf_file in peak_paths:
+        with h5py.File(hdf_file, "r") as handle:
+            charge = handle["library/precursor_df/charge"][:].astype(np.float64)
+        if (~np.isnan(charge) & (charge != 0)).any():
+            charged_files.append(hdf_file)
+        else:
+            uncharged_runs.append(f"{hdf_file.stem} ({len(charge)} spectra)")
+    if not charged_files:
         raise InputFileError(
-            f"No spectrum has a precursor charge, so none can be sequenced: {uncharged_runs}. "
+            f"No spectrum has a precursor charge, so none can be sequenced: {', '.join(uncharged_runs)}. "
             "Export the spectra again with their charges."
         )
-    if uncharged.any():
-        logger.warning(f"Skipped files in which no spectrum has a precursor charge: {uncharged_runs}")
-        counts = counts[~uncharged]
-
-    if auto:
-        without_window = counts[counts["windowed"] < counts["charged"]]
-        if not without_window.empty and counts["windowed"].any():
-            runs = ", ".join(
-                f"{row.path.stem} ({row.charged - row.windowed} of {row.charged})"
-                for row in without_window.itertuples()
-            )
-            raise IsolationWindowMissing(
-                f"Spectra without an isolation window: {runs}. Match all spectra by precursor m/z with "
-                "inference.precursor_match_mode=ppm, or sequence these files separately."
-            )
-        config.inference.precursor_match_mode = "window" if without_window.empty else "ppm"
-        logger.info(f"Precursor matching: inference.precursor_match_mode={config.inference.precursor_match_mode}")
-    return counts["path"].tolist()
-
-
-def _count_spectra(hdf_file: Path, *, windows: bool) -> dict[str, Path | int]:
-    """Count all spectra, those with a precursor charge and, with ``windows``, those that also have a window."""
-    with h5py.File(hdf_file, "r") as handle:
-        precursors = handle["library/precursor_df"]
-        charge = precursors["charge"][:].astype(np.float64)
-        charged = ~np.isnan(charge) & (charge != 0)
-        counts = {"path": hdf_file, "spectra": len(charge), "charged": int(charged.sum()), "windowed": 0}
-        if windows and validate_isolation_window_completeness(set(precursors), where=str(hdf_file)):
-            values = np.column_stack([precursors[column][:][charged] for column in ISOLATION_WINDOW_COLUMNS])
-            counts["windowed"] = int((~np.isnan(values.astype(np.float64)).any(axis=1)).sum())
-    return counts
+    if uncharged_runs:
+        logger.warning(f"Skipped files in which no spectrum has a precursor charge: {', '.join(uncharged_runs)}")
+    return charged_files

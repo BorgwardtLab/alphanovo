@@ -3,7 +3,7 @@
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, cast, get_args, overload
+from typing import Any, Literal, cast, get_args
 
 import h5py
 import numpy as np
@@ -22,34 +22,28 @@ ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
 PrecursorMatchMode = Literal["ppm", "window"]
 
 
-@overload
-def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode: ...
-@overload
-def validate_precursor_match_mode(mode: str, *, allow_auto: bool) -> PrecursorMatchMode | Literal["auto"]: ...
-def validate_precursor_match_mode(mode: str, *, allow_auto: bool = False) -> PrecursorMatchMode | Literal["auto"]:
+def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
     """Validate a precursor matching mode.
 
     Parameters
     ----------
     mode : str
         Requested precursor matching mode, either ``'ppm'`` or ``'window'``.
-    allow_auto : bool, optional
-        Also accept ``'auto'``, which the inference input check resolves to one of the two modes.
 
     Returns
     -------
     PrecursorMatchMode
-        The validated mode, one of ``'ppm'`` or ``'window'``, or ``'auto'`` with ``allow_auto``.
+        The validated mode, one of ``'ppm'`` or ``'window'``.
 
     Raises
     ------
     ValueError
         If ``mode`` is not a recognised precursor matching mode.
     """
-    valid_modes = ("auto", *get_args(PrecursorMatchMode)) if allow_auto else get_args(PrecursorMatchMode)
+    valid_modes = get_args(PrecursorMatchMode)
     if mode not in valid_modes:
         raise ValueError(f"precursor_match_mode must be one of {valid_modes}, got {mode!r}.")
-    return cast('PrecursorMatchMode | Literal["auto"]', mode)
+    return cast("PrecursorMatchMode", mode)
 
 
 def _location_suffix(where: str) -> str:

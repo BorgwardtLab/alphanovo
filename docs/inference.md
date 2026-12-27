@@ -27,19 +27,18 @@ train on a smaller card.
 ## Decoding settings and output
 
 AlphaNovo inference defaults to unconstrained beam search
-(`model.use_constraints=false`) with `inference.precursor_match_mode=auto`,
+(`model.use_constraints=false`) with `inference.precursor_match_mode=window`,
 2 beams per decode direction (`model.n_beams=2`) and the 4 highest-scoring
 candidates per spectrum (`model.num_return_sequences=4`). Beam
 search runs without AlphaNovo's logits processors, and a candidate whose mass falls
-outside the precursor bounds receives a confidence penalty of 1.0. `auto` takes the bounds
-from the isolation windows (`window`) when every spectrum has one, and from
-`inference.precursor_mass_tol` around the reported precursor m/z (`ppm`) when none has; it
-stops before the model loads when only some have one. Streamed Arrow data always uses `window`
-with `auto`.
+outside the per-spectrum isolation window receives a confidence penalty of 1.0.
 Window mode requires complete `isolation_window_target_mz`,
 `isolation_window_lower_offset`, and `isolation_window_upper_offset` values for
 every spectrum; missing or invalid rows are preserved as `NaN` during conversion and
-rejected only when AlphaNovo window-mode inference uses them. Set `model.use_constraints=true` to constrain beam search
+rejected only when AlphaNovo window-mode inference uses them. For input without
+isolation windows, set `inference.precursor_match_mode=ppm`, which matches predicted
+precursor mass within `inference.precursor_mass_tol` and does not require
+isolation-window metadata. Set `model.use_constraints=true` to constrain beam search
 to the selected precursor bounds. Training keeps `ppm` and `use_constraints=true`
 through `config/train.yaml`.
 
@@ -102,7 +101,8 @@ AlphaNovo saves the spectra to `<output_path>/spectra/<name>.hdf` and reuses tha
 file changes. With `inference.mgf_spec_idx_by_position=true` the spectra go to
 `<output_path>/spectra/by_position/<name>.hdf`. If a directory contains the same run in two formats, remove one of them.
 
-Thermo and Bruker runs have to be DDA. AlphaNovo stops with an error if it finds DIA or targeted scans.
+Thermo and Bruker runs have to be DDA. AlphaNovo stops with an error if it finds DIA or targeted scans. MGF files don't
+include isolation windows, so add `inference.precursor_match_mode=ppm` when you use them.
 
 Reading Thermo files requires the .NET 8 runtime. If you don't have it, the first run downloads it from Microsoft to
 `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. To use another installation, set `DOTNET_ROOT`. The spectra are
@@ -121,7 +121,8 @@ uses Thermo's library, which has its own
 
 Spectra without peaks are skipped when a Thermo raw file, a Bruker `.d` folder, an mzML file or an MGF file is first
 read, and spectra without a precursor charge in every run; the log gives both numbers. If no spectrum of the Thermo raw,
-Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops.
+Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops. It also stops at a file in which every spectrum is
+without peaks.
 The last line of the log gives the number of sequenced spectra, how many have a best candidate with a `calibrated_score` of at
 least 0.9, and the path of the predictions.
 

@@ -182,8 +182,8 @@ class BaseSpectrumConverter(ABC):
         if spectrum_count_missing_window:
             logger.warning(
                 f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference matches the affected spectra "
-                "with inference.precursor_match_mode='ppm'; precursor_match_mode='window' rejects them."
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
             )
 
     @staticmethod

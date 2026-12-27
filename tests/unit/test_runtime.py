@@ -46,7 +46,7 @@ class TestInferenceConfig:
         assert cfg.model.num_return_sequences == 4
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
-        assert cfg.inference.precursor_match_mode == "auto"
+        assert cfg.inference.precursor_match_mode == "window"
         assert cfg.inference.deterministic is False
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
@@ -88,12 +88,6 @@ class TestInferenceConfig:
 
 class TestModelControllerInit:
     """Test ModelController initialization."""
-
-    @pytest.mark.parametrize(("mode", "expected"), [("auto", "window"), ("ppm", "ppm")])
-    def test_unresolved_precursor_matching_uses_windows(self, minimal_config, mode, expected):
-        minimal_config.inference.precursor_match_mode = mode
-
-        assert ModelController(minimal_config).config.inference.precursor_match_mode == expected
 
     def test_init_basic(self, minimal_config):
         """Test basic initialization."""
