@@ -307,7 +307,6 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
         prediction=torch.tensor([[peptides[0], peptides[1]], [peptides[2], peptides[3]], [peptides[1], peptides[0]]]),
         precursors=torch.tensor([[1197.6, 3.0, 600.0], [998.0, 2.0, 500.0], [1197.6, 3.0, 600.0]]),
         conf=torch.tensor([[0.9, 0.8], [0.7, 0.6], [0.95, 0.5]]),
-        calibrated_score=torch.tensor([[0.99, 0.2], [0.3, 0.95], [0.99, 0.1]]),
         token_scores=torch.linspace(0, 1, 3 * 2 * len(peptides[0])).reshape(3, 2, -1),
         spec_idx=torch.tensor([1, 0, 1]),
     )
