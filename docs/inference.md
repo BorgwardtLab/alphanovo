@@ -127,10 +127,11 @@ least 0.9, and the path of the predictions.
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
 `spec_idx` identify the spectrum as the converter stored them. For MGF input `spec_idx` is the
-value of `SCANS`, or of `TITLE` in a spectrum without `SCANS`, when that value is a number or contains
-`Index=<number>`, and the zero-based position in the file otherwise.
-`inference.mgf_spec_idx_by_position=true` takes the position as `spec_idx` and the name of the MGF
-file as `source_file` for every spectrum. `sequence_with_bags` marks
+value of `SCANS`, or of `TITLE` in a spectrum without `SCANS`, when that value consists of digits or
+contains `Index=<digits>`, and the zero-based position in the file otherwise, and `source_file` is the
+`SOURCE_FILE` of the spectrum when it has one. `inference.mgf_spec_idx_by_position=true` takes the
+position, which also counts skipped spectra, as `spec_idx` and the name of the MGF file as `source_file`
+for every spectrum. `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes

@@ -169,8 +169,9 @@ def test_read_spectrum_files_keeps_one_library_per_mgf_numbering(tmp_path):
 
     (by_scan,) = read_spectrum_files([mgf_file], cache_dir)
     modified_ns = by_scan.stat().st_mtime_ns
-    (by_position,) = read_spectrum_files([mgf_file], cache_dir, mgf_spec_idx_by_position=True)
+    (by_position,), _, _ = resolve_spectrum_inputs(mgf_file, cache_dir, mgf_spec_idx_by_position=True)
 
+    assert by_position == cache_dir / "by_position" / "scans.hdf"
     assert read_spectrum_files([mgf_file], cache_dir) == [by_scan]
     assert by_scan.stat().st_mtime_ns == modified_ns
     spec_idx = []

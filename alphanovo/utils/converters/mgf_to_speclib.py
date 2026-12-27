@@ -198,10 +198,11 @@ class MGFParser(BaseSpectrumConverter):
             ``labeled`` mode; discard all labels in ``spectra-only`` mode.
         spec_idx_by_position : bool, optional
             Identify every spectrum by this file and its zero-based position in it:
-            ``spec_idx`` is the position and ``source_file`` the name of the MGF file.
+            ``spec_idx`` is the position, which also counts skipped spectra, and
+            ``source_file`` the name of the MGF file.
             By default ``spec_idx`` is the value of ``SCANS``, or of ``TITLE`` in a
-            spectrum without ``SCANS``, when that value is a number or contains
-            ``Index=<number>``, and the position otherwise. ``source_file`` is by default
+            spectrum without ``SCANS``, when that value consists of digits or contains
+            ``Index=<digits>``, and the position otherwise. ``source_file`` is by default
             the ``SOURCE_FILE`` of the spectrum, or the name of the MGF file without one.
 
         Returns
