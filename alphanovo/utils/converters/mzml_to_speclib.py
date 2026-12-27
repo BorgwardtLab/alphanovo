@@ -258,7 +258,7 @@ class MzMLParser(BaseSpectrumConverter):
                         f"Invalid spectrum {spectrum_id!r} (index {spectrum_index}) in {file_path}: {error}"
                     ) from error
 
-        cls.log_spectra_without_peaks(file_path.name, spectrum_count_without_peaks)
+        cls.check_spectra_without_peaks(file_path.name, spectrum_count_without_peaks, len(precursor_list))
         cls.log_conversion_summary(file_path.name, precursor_list)
         logger.info(
             "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",

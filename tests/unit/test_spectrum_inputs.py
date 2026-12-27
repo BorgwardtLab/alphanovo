@@ -196,6 +196,17 @@ def test_read_spectrum_files_does_not_reuse_the_library_of_another_format(tmp_pa
     assert set(spectra.precursor_df["source_file"]) == {SMALL_MGF.name}
 
 
+def test_read_spectrum_files_leaves_out_a_file_without_peaks(scans_mgf, tmp_path, caplog):
+    empty_mgf = tmp_path / "empty.mgf"
+    empty_mgf.write_text("BEGIN IONS\nTITLE=empty\nPEPMASS=500.0\nCHARGE=2+\nEND IONS\n")
+    cache_dir = tmp_path / "spectra"
+
+    assert read_spectrum_files([empty_mgf, scans_mgf], cache_dir) == [cache_dir / "scans.mgf.hdf"]
+    assert "Left out: None of the 1 MS2 spectra of empty.mgf has peaks." in caplog.text
+    with pytest.raises(InputFileError, match=r"No MS2 spectrum has peaks in empty\.mgf"):
+        read_spectrum_files([empty_mgf], cache_dir)
+
+
 def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
     with pytest.raises(ValueError, match=r"repeated: \['run'\]"):
         read_spectrum_files([tmp_path / "run.raw", tmp_path / "run.mzML"], tmp_path / "spectra")

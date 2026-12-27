@@ -10,7 +10,7 @@ import numpy as np
 from loguru import logger
 
 from alphanovo.dataset.spectra_utils import VALID_HDF_SUFFIXES
-from alphanovo.errors import InputFileError
+from alphanovo.errors import InputFileError, SpectraWithoutPeaks
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.bruker_to_speclib import BrukerParser
 from alphanovo.utils.converters.labels import ConversionMode
@@ -95,12 +95,14 @@ def read_spectrum_files(
     Returns
     -------
     list[pathlib.Path]
-        One ``<file name>.hdf`` per input file, in input order.
+        One ``<file name>.hdf`` per input file in which a spectrum has peaks, in input order.
 
     Raises
     ------
     ValueError
         If two input files share a stem, such as one run in two formats.
+    InputFileError
+        If no spectrum of any input file has peaks.
     """
     stem_counts = Counter(file.stem for file in spectrum_files)
     stems_repeated = sorted(stem for stem, count in stem_counts.items() if count > 1)
@@ -113,16 +115,23 @@ def read_spectrum_files(
     hdf_files = []
     for spectrum_file in spectrum_files:
         hdf_file = cache_dir / f"{spectrum_file.name}.hdf"
-        hdf_files.append(hdf_file)
         reader = SPECTRUM_FILE_READERS[spectrum_file.suffix.lower()]
         data_modified_time = max(file.stat().st_mtime for file in reader.data_files(spectrum_file))
         if hdf_file.exists() and hdf_file.stat().st_mtime >= data_modified_time:
             logger.info(f"Using spectra of {spectrum_file.name} read earlier: {hdf_file}")
+            hdf_files.append(hdf_file)
             continue
         with tempfile.TemporaryDirectory(dir=cache_dir) as staging:
             options = {"spec_idx_by_position": mgf_spec_idx_by_position} if reader is MGFParser else {}
-            reader.process_single_file(spectrum_file, Path(staging), mode=ConversionMode.SPECTRA_ONLY, **options)
+            try:
+                reader.process_single_file(spectrum_file, Path(staging), mode=ConversionMode.SPECTRA_ONLY, **options)
+            except SpectraWithoutPeaks as error:
+                logger.warning(f"Left out: {error}")
+                continue
             os.replace(Path(staging) / f"{spectrum_file.stem}.hdf", hdf_file)
+        hdf_files.append(hdf_file)
+    if not hdf_files:
+        raise InputFileError(f"No MS2 spectrum has peaks in {', '.join(file.name for file in spectrum_files)}.")
     return hdf_files
 
 
