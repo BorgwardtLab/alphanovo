@@ -16,7 +16,6 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime import ModelController
 from alphanovo.utils.io import resolve_peak_paths
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.spectrum_inputs import check_inference_inputs
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -32,7 +31,6 @@ def main(config: DictConfig) -> None:
     output_path = Path(config.confidence_head.output)
     configure_logging(output_path.with_suffix(".log"), level=config.logs.level)
     peak_paths, _ = resolve_peak_paths(config.confidence_head.spectra)
-    peak_paths = check_inference_inputs(config.data.dataset_type, peak_paths)
     controller = ModelController(config)
     controller.fit_confidence_head(peak_paths, output_path)
 
