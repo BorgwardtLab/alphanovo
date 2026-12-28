@@ -168,6 +168,37 @@ class TestTokenDropoutForward:
         tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(4)).tokens
         assert torch.equal(tokens_out, sample_tokens)
 
+    def test_step_mass_and_cross_query_coordinates_unaffected_by_token_dropout(
+        self, decoder_factory, sample_tokens, forward_inputs
+    ):
+        precursors, memory, memory_mask, encoder_mz = forward_inputs
+        mass_basis = MassBasis(4)
+        unmasked_decoder = decoder_factory(token_dropout=0.0).train()
+        masked_decoder = decoder_factory(token_dropout=1.0).train()
+
+        masked_tokens = masked_decoder._apply_token_dropout(sample_tokens)
+        assert (masked_tokens == masked_decoder.alphabet.mask_idx).any()
+
+        tgt_unmasked, step_mass_unmasked = unmasked_decoder._embed_inputs(
+            sample_tokens, precursors, None, mass_tokens=sample_tokens
+        )
+        tgt_masked, step_mass_masked = masked_decoder._embed_inputs(
+            masked_tokens, precursors, None, mass_tokens=sample_tokens
+        )
+        assert torch.equal(step_mass_masked, step_mass_unmasked)
+        assert not torch.equal(tgt_masked, tgt_unmasked)
+
+        out_unmasked = unmasked_decoder(
+            sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=mass_basis, return_aux_cache=True
+        )
+        out_masked = masked_decoder(
+            sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=mass_basis, return_aux_cache=True
+        )
+        assert out_unmasked.aux is not None
+        assert out_masked.aux is not None
+        assert torch.equal(out_masked.aux.cross_query_coordinates, out_unmasked.aux.cross_query_coordinates)
+        assert not torch.equal(out_masked.logits, out_unmasked.logits)
+
 
 class TestTokenDropoutDefault:
     def test_default_is_zero(self, alphabet):

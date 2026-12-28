@@ -265,7 +265,8 @@ class PeptideDecoder(nn.Module):
     def _apply_token_dropout(self, tokens: torch.Tensor) -> torch.Tensor:
         """Replace a random fraction of non-special tokens with ``<mask>`` in a random subset of rows.
 
-        Rows left out keep every token, so their cumulative mass stays exact at all positions.
+        Rows left out keep every unmasked token embedding; cumulative mass coordinates always
+        use the unmasked tokens.
 
         Parameters
         ----------
@@ -306,18 +307,29 @@ class PeptideDecoder(nn.Module):
         raise ValueError("Invalid input type for sequences.")
 
     def _embed_inputs(
-        self, tokens: torch.Tensor | None, precursors: torch.Tensor, context: torch.Tensor | None
+        self,
+        embed_tokens: torch.Tensor | None,
+        precursors: torch.Tensor,
+        context: torch.Tensor | None,
+        *,
+        mass_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Embed the precursor and peptide prefix, using the same tokens for their mass coordinates."""
+        """Embed the precursor and peptide prefix and compute cumulative mass coordinates.
+
+        When ``mass_tokens`` is provided, cumulative mass is computed from ``mass_tokens``
+        while token embeddings come from ``embed_tokens``. This preserves RoPE mass
+        coordinates when token dropout masks input embeddings during training.
+        """
         tgt = self._encode_precursors(precursors)
         if self.use_context and context is not None:
             tgt = tgt + context.unsqueeze(1)
 
-        if tokens is None:
+        if embed_tokens is None:
             step_mass = torch.zeros(tgt.size(0), 1, device=tgt.device)
         else:
-            tgt = torch.cat((tgt, self.aa_encoder(tokens) * self.embed_scale), dim=1)
-            step_mass = F.pad(compute_cumulative_mass(tokens, self.token_masses), (1, 0))
+            tgt = torch.cat((tgt, self.aa_encoder(embed_tokens) * self.embed_scale), dim=1)
+            coord_tokens = embed_tokens if mass_tokens is None else mass_tokens
+            step_mass = F.pad(compute_cumulative_mass(coord_tokens, self.token_masses), (1, 0))
         positions = torch.arange(tgt.size(1), device=tgt.device)
         return self.embed_dropout(tgt + self.pos_embedding(positions)), step_mass
 
@@ -424,7 +436,8 @@ class PeptideDecoder(nn.Module):
 
         tokens = self._resolve_input_tokens(sequences, precursors)
 
-        embed_tokens = tokens if sequences is not None else None
+        mass_tokens = tokens if sequences is not None else None
+        embed_tokens = mass_tokens
         if (
             self.training
             and self.token_dropout > 0
@@ -432,7 +445,7 @@ class PeptideDecoder(nn.Module):
             and embed_tokens is not None
         ):
             embed_tokens = self._apply_token_dropout(tokens)
-        tgt, step_mass = self._embed_inputs(embed_tokens, precursors, context)
+        tgt, step_mass = self._embed_inputs(embed_tokens, precursors, context, mass_tokens=mass_tokens)
 
         self_rope_q = mass_basis(signed_mass_coordinates(step_mass))
         self_rope_k = self_rope_q[:, :, :1]
