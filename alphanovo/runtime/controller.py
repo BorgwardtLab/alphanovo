@@ -12,7 +12,7 @@ import lightning.pytorch as pl
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
-from lightning.pytorch.plugins.environments import SLURMEnvironment
+from lightning.pytorch.plugins.environments import ClusterEnvironment, LightningEnvironment, SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
@@ -450,8 +450,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             training_config=resolved_config.training,
             trainer=trainer,
         )
-        checkpoint_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
-        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        checkpoint = torch.load(self.config.inference.model.checkpoint, map_location="cpu", weights_only=False)
         destination = Path(output_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         torch.save(checkpoint_with_head(checkpoint, head), destination)
@@ -556,9 +555,16 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.initialize_trainer()
 
     def _initialize_inference_trainer(self) -> None:
-        """Initialize an inference trainer without any fit-time schedule state."""
+        """Initialize an inference trainer without any fit-time schedule state.
+
+        Lightning's SLURM environment leaves the workers of the configured devices to SLURM. In a job with
+        one task no other worker exists, and the trainer would decode only the first worker's share of the
+        spectra, so on one node Lightning starts the workers itself.
+        """
         self.resolved_training_schedule = None
-        self.trainer = self._build_trainer(deterministic=self.config.inference.deterministic)
+        single_task = self.config.compute.num_nodes == 1 and os.environ.get("SLURM_NTASKS") == "1"
+        plugin = LightningEnvironment() if single_task else None
+        self.trainer = self._build_trainer(deterministic=self.config.inference.deterministic, plugin=plugin)
 
     def _resolve_training_schedule(self) -> TrainingSchedule | None:
         """Resolve runtime-only training schedule values.
@@ -603,10 +609,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         return schedule
 
     def initialize_trainer(self) -> None:
-        """Initialize the Lightning trainer with the training determinism setting."""
-        self.trainer = self._build_trainer(deterministic=self.config.training.deterministic)
+        """Initialize the Lightning trainer with the training determinism setting and the SLURM requeue."""
+        plugin = None
+        if os.environ.get("SLURM_JOB_ID"):
+            plugin = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2)
+        self.trainer = self._build_trainer(deterministic=self.config.training.deterministic, plugin=plugin)
 
-    def _build_trainer(self, *, deterministic: bool) -> pl.Trainer:
+    def _build_trainer(self, *, deterministic: bool, plugin: ClusterEnvironment | None) -> pl.Trainer:
         trainer_val_check_interval = self.config.training.val_check_interval
         trainer_max_steps = self.config.training.max_steps
         trainer_max_epochs = self.config.training.max_epochs
@@ -624,6 +633,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "callbacks": self.callbacks,
             "log_every_n_steps": self.config.logs.log_every_n_steps,
             "default_root_dir": self.config.logs.path,
+            "plugins": plugin,
         }
 
         devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
@@ -652,12 +662,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "use_distributed_sampler": True,
         }
         trainer_cfg.update(additional_cfg)
-        plugins = []
-
-        if os.environ.get("SLURM_JOB_ID"):
-            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
-        if plugins:
-            trainer_cfg["plugins"] = plugins
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         return pl.Trainer(**trainer_cfg)

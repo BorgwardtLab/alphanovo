@@ -13,6 +13,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_NAMES
+from alphanovo.errors import SpectraWithoutPeaks
 from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
@@ -185,6 +186,51 @@ class BaseSpectrumConverter(ABC):
                 "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
                 "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
             )
+
+    @staticmethod
+    def has_no_peaks(spectrum: dict) -> bool:
+        """
+        Whether a spectrum neither declares nor holds m/z and intensity values.
+
+        Parameters
+        ----------
+        spectrum : dict
+            Spectrum as read by Pyteomics.
+
+        Returns
+        -------
+        bool
+            False also for invalid data: only one empty array, or no values where mzML declares some.
+        """
+        return (
+            spectrum.get("defaultArrayLength", 0) == 0
+            and len(spectrum.get("m/z array", [])) == 0
+            and len(spectrum.get("intensity array", [])) == 0
+        )
+
+    @staticmethod
+    def check_spectra_without_peaks(file_name: str, skipped_count: int, kept_count: int) -> None:
+        """
+        Warn once per file about spectra that conversion left out because they have no peaks.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        skipped_count : int
+            Number of spectra left out.
+        kept_count : int
+            Number of spectra with peaks.
+
+        Raises
+        ------
+        SpectraWithoutPeaks
+            If spectra were left out and none is kept.
+        """
+        if skipped_count and not kept_count:
+            raise SpectraWithoutPeaks(f"None of the {skipped_count} MS2 spectra of {file_name} has peaks.")
+        if skipped_count:
+            logger.warning(f"{file_name}: skipped {skipped_count} MS2 spectra without peaks.")
 
     @staticmethod
     def save_results(

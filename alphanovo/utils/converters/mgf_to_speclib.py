@@ -183,6 +183,7 @@ class MGFParser(BaseSpectrumConverter):
         output_folder: Path,
         *,
         mode: ConversionMode = ConversionMode.LABELED,
+        spec_idx_by_position: bool = False,
     ) -> int:
         """Process a single MGF file and save the result.
 
@@ -195,6 +196,14 @@ class MGFParser(BaseSpectrumConverter):
         mode : ConversionMode, optional
             Preserve valid labels and reject invalid labels in the default
             ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        spec_idx_by_position : bool, optional
+            Identify every spectrum by this file and its zero-based position in it:
+            ``spec_idx`` is the position, which also counts skipped spectra, and
+            ``source_file`` the name of the MGF file.
+            By default ``spec_idx`` is the value of ``SCANS``, or of ``TITLE`` in a
+            spectrum without ``SCANS``, when that value consists of digits or contains
+            ``Index=<digits>``, and the position otherwise. ``source_file`` is by default
+            the ``SOURCE_FILE`` of the spectrum, or the name of the MGF file without one.
 
         Returns
         -------
@@ -203,7 +212,8 @@ class MGFParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid spectrum data stops conversion before writing the output file in either
+        Invalid spectrum data stops conversion before writing the output file. Spectra
+        without peaks stop labeled conversion and are skipped with a warning in ``spectra-only``
         mode. Missing peptide labels leave the spectrum unlabeled; invalid supplied
         labels stop labeled conversion before writing the output file.
 
@@ -214,6 +224,7 @@ class MGFParser(BaseSpectrumConverter):
         """
         mode = ConversionMode(mode)
         precursor_list = []
+        spectrum_count_without_peaks = 0
         fragment_mz = array("d")
         fragment_intensity = array("d")
 
@@ -223,9 +234,16 @@ class MGFParser(BaseSpectrumConverter):
         for spectrum_index, spectrum in enumerate(
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
+            if not mode.preserves_labels and cls.has_no_peaks(spectrum):
+                spectrum_count_without_peaks += 1
+                continue
             params = spectrum.get("params", {})
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
-            scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+            if spec_idx_by_position:
+                scan_id, source_file = spectrum_index, file_path.name
+            else:
+                scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+                source_file = str(params.get("source_file", file_path.name))
             sequence = params.get("seq")
             label = cls.label_columns(
                 sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
@@ -253,7 +271,7 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    "source_file": str(params.get("source_file", file_path.name)),
+                    "source_file": source_file,
                     "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }
@@ -267,6 +285,7 @@ class MGFParser(BaseSpectrumConverter):
                     f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
                 ) from error
 
+        cls.check_spectra_without_peaks(file_path.name, spectrum_count_without_peaks, len(precursor_list))
         cls.log_conversion_summary(file_path.name, precursor_list)
 
         output_filename = file_path.stem + ".hdf"

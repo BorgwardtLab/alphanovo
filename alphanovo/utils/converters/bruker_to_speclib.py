@@ -305,6 +305,8 @@ class BrukerParser(BaseSpectrumConverter):
             If the acquisition is not ddaPASEF.
         InputFileError
             If the folder contains no timsTOF data that can be read.
+        SpectraWithoutPeaks
+            If no precursor has a fragment peak.
         """
         logger.info(f"Reading {file_path.name}...")
         tables = read_tdf_tables(file_path)
@@ -316,8 +318,7 @@ class BrukerParser(BaseSpectrumConverter):
 
         first_windows = tables.windows.drop_duplicates("Precursor")
         has_peaks = np.diff(fragment_starts) > 0
-        if not has_peaks.all():
-            logger.warning(f"{file_path.name}: skipped {int((~has_peaks).sum())} MS2 spectra without peaks.")
+        cls.check_spectra_without_peaks(file_path.name, int((~has_peaks).sum()), int(has_peaks.sum()))
         first_windows = first_windows[has_peaks]
         precursors = tables.precursors.loc[first_windows["Precursor"]]
 

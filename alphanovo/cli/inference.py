@@ -29,7 +29,8 @@ from alphanovo.utils.prediction_speclib_writer import (
     attach_annotations,
     decode_prediction_table,
 )
-from alphanovo.utils.spectrum_inputs import resolve_spectrum_inputs
+from alphanovo.utils.spectrum_inputs import check_inference_inputs, resolve_spectrum_inputs
+from alphanovo.utils.window_metadata import validate_precursor_match_mode
 
 # The Hydra configs: config/ of a source checkout, reached through the alphanovo/config symlink,
 # or the copy that ships inside the installed package.
@@ -40,10 +41,16 @@ def _validate_config(config: DictConfig) -> None:
     """Validate that required inference config fields are set."""
     if config.inference.model.checkpoint is None:
         raise ValueError("Checkpoint is required for inference, add it with inference.model.checkpoint=...")
+    if not Path(config.inference.model.checkpoint).is_file():
+        raise FileNotFoundError(f"Checkpoint file not found: {config.inference.model.checkpoint}")
     if config.inference.peak_path is None:
         raise ValueError("Peak path is required for inference, add it with inference.peak_path=...")
     if config.inference.output_path is None:
         raise ValueError("Output path is required for inference, add it with inference.output_path=...")
+    validate_precursor_match_mode(config.inference.precursor_match_mode)
+    limit = config.data.limit_loaded_files
+    if limit is not None and limit < 1:
+        raise ValueError(f"data.limit_loaded_files must be null or at least 1, got {limit}.")
 
 
 def _annotate_block(
@@ -93,11 +100,14 @@ def main(config: DictConfig) -> None:
     _validate_config(config)
     output_path = Path(config.inference.output_path)
     peak_paths, name, read_from_spectrum_files = resolve_spectrum_inputs(
-        config.inference.peak_path, output_path / "spectra"
+        config.inference.peak_path,
+        output_path / "spectra",
+        mgf_spec_idx_by_position=config.inference.mgf_spec_idx_by_position,
     )
     if read_from_spectrum_files and config.data.dataset_type != "in_memory":
         logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")
         config.data.dataset_type = "in_memory"
+    peak_paths = check_inference_inputs(config.data.dataset_type, peak_paths)
     model_controller = ModelController(config)
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     model_controller.prepare_inference()

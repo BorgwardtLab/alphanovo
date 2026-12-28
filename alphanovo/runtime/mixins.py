@@ -4,7 +4,6 @@ import os
 from collections.abc import Callable, Iterator, Sequence
 from datetime import timedelta
 from itertools import pairwise
-from pathlib import Path
 from typing import Any, cast
 
 import lightning.pytorch as pl
@@ -477,34 +476,9 @@ class TrainingMixin:
 
         return n_devices
 
-    @staticmethod
-    def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
-        """Get the latest checkpoint from a checkpoint directory.
-
-        Sometimes the checkpoint dir looks like this:
-        .
-        ├── last.ckpt
-        ├── last-v1.ckpt
-        ├── model-epoch06-step186750-vloss1.3842.ckpt
-        └── model-epoch09-step295687-vloss1.2790.ckpt.
-
-        This function returns the real last checkpoint.
-        """
-        checkpoint_path = Path(checkpoint_path)
-
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_path}")
-
-        other_lasts = sorted(checkpoint_path.parent.glob("last*.ckpt"), reverse=True)
-        if len(other_lasts) == 0:
-            return str(checkpoint_path)
-        if len(other_lasts) == 1:
-            return str(other_lasts[0])
-        return str(other_lasts[1])
-
     def _load_model(self) -> None:
         """Build the model with the checkpoint's vocabulary and load its weights, with its confidence head if any."""
-        check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
+        check_point_path = self.config.inference.model.checkpoint
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
         AlphaNovo.validate_checkpoint_decoder_directions(checkpoint, check_point_path)

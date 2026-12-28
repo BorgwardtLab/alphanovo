@@ -1,6 +1,7 @@
 import os
 import random
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from _pytest.logging import LogCaptureFixture
@@ -863,3 +864,18 @@ def converter_label_case(request, converter_label_cases):
 @pytest.fixture(params=["absent", "unknown-mod", "valid"])
 def converter_integration_label_case(request, converter_label_cases):
     return converter_label_cases[request.param]
+
+
+@pytest.fixture
+def scans_mgf(tmp_path) -> Path:
+    """MGF file whose ``SCANS`` and ``SOURCE_FILE`` differ from position and file name.
+
+    The second of its three spectra has no peaks.
+    """
+    mgf_file = tmp_path / "scans.mgf"
+    mgf_file.write_text(
+        "BEGIN IONS\nTITLE=first\nSCANS=7\nSOURCE_FILE=run.raw\nPEPMASS=500.0\nCHARGE=2+\n100.0 1.0\nEND IONS\n"
+        "BEGIN IONS\nTITLE=without peaks\nSCANS=5\nSOURCE_FILE=run.raw\nPEPMASS=550.0\nCHARGE=2+\nEND IONS\n"
+        "BEGIN IONS\nTITLE=third\nSCANS=3\nSOURCE_FILE=run.raw\nPEPMASS=600.0\nCHARGE=2+\n200.0 1.0\nEND IONS\n"
+    )
+    return mgf_file

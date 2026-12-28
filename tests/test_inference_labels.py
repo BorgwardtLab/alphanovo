@@ -11,7 +11,9 @@ import pyarrow as pa
 import pytest
 import torch
 from datasets import DatasetInfo
+from omegaconf import OmegaConf
 from pyarrow import ipc
+from pyprojroot import here
 
 from alphanovo.cli import inference
 from alphanovo.model.alphanovo import AlphaNovo
@@ -24,6 +26,8 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
 from scripts import evaluate_per_file
+
+CHECKPOINT_FILE = str(here() / "tests/test_data/tiny_alphanovo.ckpt")
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
@@ -236,7 +240,7 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(inference_in
         {"source_file": ["spectra.raw"], "spec_idx": [17], "beam_rank": [0], "peptide_prediction": [tokens]}
     )
     config = test_config()
-    config.inference.model.checkpoint = "checkpoint"
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(paths[0])
     config.inference.output_path = str(tmp_path)
     config.inference.save_speclib = False
@@ -251,6 +255,44 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(inference_in
     assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(tokens)
     assert exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].item() == "AMK"
     assert PREDICTION_COLUMN_BAGS not in exported
+
+
+def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_config, tmp_path):
+    config = test_config(config_name="inference")
+    config.inference.model.checkpoint = CHECKPOINT_FILE
+    config.inference.peak_path = str(scans_mgf)
+    config.inference.output_path = str(tmp_path / "output")
+    config.inference.mgf_spec_idx_by_position = True
+    with patch.object(inference, "ModelController") as controller:
+        controller.return_value.predict_prepared.return_value = ([], timedelta(0))
+        inference.main.__wrapped__(config)
+
+    (library,) = controller.return_value.predict_prepared.call_args.args[0]
+    with h5py.File(library) as handle:
+        assert handle["library/precursor_df/spec_idx"][:].tolist() == [0, 2]
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "error", "message"),
+    [
+        ("inference.precursor_match_mode", "PPM", ValueError, "'PPM'"),
+        ("inference.model.checkpoint", "absent.ckpt", FileNotFoundError, r"absent\.ckpt"),
+        ("data.limit_loaded_files", 0, ValueError, r"data\.limit_loaded_files"),
+    ],
+)
+def test_inference_rejects_settings_before_reading_spectra(
+    scans_mgf, test_config, tmp_path, setting, value, error, message
+):
+    config = test_config(config_name="inference")
+    config.inference.model.checkpoint = CHECKPOINT_FILE
+    config.inference.peak_path = str(scans_mgf)
+    config.inference.output_path = str(tmp_path / "output")
+    OmegaConf.update(config, setting, value)
+
+    with pytest.raises(error, match=message):
+        inference.main.__wrapped__(config)
+
+    assert not (tmp_path / "output").exists()
 
 
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
@@ -269,7 +311,7 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
         spec_idx=torch.tensor([1, 0, 1]),
     )
     config = test_config(config_name="inference")
-    config.inference.model.checkpoint = "checkpoint"
+    config.inference.model.checkpoint = CHECKPOINT_FILE
     config.inference.peak_path = str(paths[0])
     config.inference.save_speclib = False
     written = {}

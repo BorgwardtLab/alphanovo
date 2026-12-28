@@ -1,6 +1,7 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
+import signal
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -8,6 +9,7 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
+from lightning.pytorch.plugins.environments import LightningEnvironment, SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
@@ -48,6 +50,7 @@ class TestInferenceConfig:
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
         assert cfg.inference.deterministic is False
+        assert cfg.compute.devices == 1
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
         assert cfg.logs.wandb.enable is False
@@ -186,6 +189,29 @@ class TestTrainerInitialization:
             assert trainer.call_args.kwargs["deterministic"] is inference_deterministic
             controller._initialize_training_trainer()
             assert trainer.call_args.kwargs["deterministic"] is not inference_deterministic
+
+    @pytest.mark.parametrize("task_count", [None, "1"])
+    def test_inference_starts_its_workers_itself_in_one_slurm_task(self, controller, monkeypatch, task_count):
+        monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.setenv("SLURM_JOB_NAME", "decode")
+        monkeypatch.delenv("SLURM_NTASKS", raising=False)
+        if task_count:
+            monkeypatch.setenv("SLURM_NTASKS", task_count)
+
+        controller._initialize_inference_trainer()
+
+        assert isinstance(controller.trainer._accelerator_connector.cluster_environment, LightningEnvironment)
+
+    def test_training_keeps_the_slurm_requeue(self, controller, monkeypatch):
+        monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.setenv("SLURM_NTASKS", "1")
+
+        controller.initialize_trainer()
+
+        environment = controller.trainer._accelerator_connector.cluster_environment
+        assert isinstance(environment, SLURMEnvironment)
+        assert environment.auto_requeue
+        assert environment.requeue_signal == signal.SIGUSR2
 
     def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
         controller._initialize_inference_trainer()
@@ -540,34 +566,6 @@ class TestPredictionBlocks:
         )
 
 
-class TestGetLatestCheckpoint:
-    """Test latest checkpoint retrieval."""
-
-    def test_get_latest_checkpoint_single(self, tmp_path):
-        """Test getting latest checkpoint when only one exists."""
-        checkpoint = tmp_path / "last.ckpt"
-        checkpoint.touch()
-
-        result = ModelController._get_latest_checkpoint(checkpoint)
-        assert result == str(checkpoint)
-
-    def test_get_latest_checkpoint_multiple_versions(self, tmp_path):
-        """Test getting latest checkpoint with multiple versions."""
-        # Create multiple versions
-        (tmp_path / "last.ckpt").touch()
-        (tmp_path / "last-v1.ckpt").touch()
-        (tmp_path / "last-v2.ckpt").touch()
-
-        result = ModelController._get_latest_checkpoint(tmp_path / "last.ckpt")
-        # Should return the second-to-last in sorted order (last-v2.ckpt)
-        assert "last-v2.ckpt" in result
-
-    def test_get_latest_checkpoint_not_found(self, tmp_path):
-        """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
-        with pytest.raises(FileNotFoundError):
-            ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
-
-
 class TestIsCompiledCheckpoint:
     """Test compiled checkpoint detection."""
 
@@ -684,29 +682,6 @@ class TestPredictWorkflow:
 
 class TestLoadModel:
     """Test model loading from checkpoint."""
-
-    def test_load_model_basic(self, controller, tmp_path, checkpoint_metadata):
-        """Test loading model from checkpoint."""
-        # Initialize model first
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-
-        # Save a checkpoint
-        checkpoint_path = tmp_path / "model.ckpt"
-        torch.save(
-            {
-                "state_dict": controller.model.state_dict(),
-                "epoch": 0,
-                **checkpoint_metadata,
-            },
-            checkpoint_path,
-        )
-
-        controller.config.inference.model.checkpoint = str(checkpoint_path)
-
-        # Load the checkpoint
-        controller._load_model()
-        # Should not raise any errors
 
     def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""

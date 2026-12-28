@@ -377,6 +377,7 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
         )
 
     fit_confidence_head.main.__wrapped__(fit_config)
+    (tmp_path / "last.ckpt").touch()
     fit_confidence_head.main.__wrapped__(refit_config)
 
     original = torch.load(checkpoint, map_location="cpu", weights_only=False)["state_dict"]

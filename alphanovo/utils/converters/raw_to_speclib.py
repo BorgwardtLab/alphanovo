@@ -168,7 +168,8 @@ class ThermoRawParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output file.
         mode : ConversionMode, optional
-            Accepted for the shared converter interface.
+            Stop at MS2 scans without peaks in the default ``labeled`` mode, or skip them with a
+            warning in ``spectra-only`` mode.
 
         Returns
         -------
@@ -180,8 +181,10 @@ class ThermoRawParser(BaseSpectrumConverter):
         AcquisitionNotDataDependent
             If the file holds MS2 scans that are not data-dependent, as in DIA.
         ValueError
-            If the file has no MS2 scans, or an MS2 scan has no peaks or is a profile scan
-            without instrument centroids.
+            If the file has no MS2 scans, an MS2 scan has no peaks in ``labeled`` mode, or
+            an MS2 scan is a profile scan without instrument centroids.
+        SpectraWithoutPeaks
+            If no MS2 scan has peaks in ``spectra-only`` mode.
         """
         ensure_dotnet_runtime()
         # alpharaw fixes its .NET backend when imported, so the runtime has to be in place first,
@@ -238,11 +241,13 @@ class ThermoRawParser(BaseSpectrumConverter):
             raise ValueError(f"{file_path} contains no MS2 scans.")
         scans = pd.DataFrame(scans)
         require_data_dependent(scans["data_dependent"], file_path.name)
-        scans_without_peaks = scans.loc[scans["peak_count"] == 0, "scan_number"].tolist()
-        if scans_without_peaks:
+        without_peaks = scans["peak_count"] == 0
+        if mode.preserves_labels and without_peaks.any():
+            scans_without_peaks = scans.loc[without_peaks, "scan_number"].tolist()
             raise ValueError(f"MS2 scans without peaks in {file_path}: {scans_without_peaks}")
+        cls.check_spectra_without_peaks(file_path.name, int(without_peaks.sum()), int((~without_peaks).sum()))
 
-        precursor_df = precursor_table(scans, file_path.name)
+        precursor_df = precursor_table(scans[~without_peaks], file_path.name)
         fragment_df = pd.DataFrame(
             {"mz": np.concatenate(fragment_mz), "intensity": np.concatenate(fragment_intensity)}, dtype=np.float64
         )

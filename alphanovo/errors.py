@@ -22,5 +22,9 @@ class InputFileError(AlphaNovoError):
     """Raised when an input file is missing, unreadable or has invalid contents."""
 
 
+class SpectraWithoutPeaks(InputFileError):  # noqa: N818
+    """Raised when conversion skips every MS2 spectrum of a file because none has peaks."""
+
+
 class AcquisitionNotDataDependent(AlphaNovoError):  # noqa: N818
     """Raised when an acquisition holds MS2 scans that were not triggered by a selected precursor."""

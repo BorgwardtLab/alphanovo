@@ -18,6 +18,13 @@ flash-attn is installed and the GPU is Ampere or newer. A GPU that the installed
 has no kernels for, such as a Pascal card under the CUDA 12.8 build, stops the run with an
 error that names it; pass `compute.accelerator=cpu` to run on the CPU instead.
 
+Inference decodes on one GPU, also when several are visible. `compute.devices=2` decodes on
+two GPUs with one worker each. The predictions of some spectra change with the number of
+workers and with the batch size. Inside a SLURM job on one node, with one task or without a task
+count, AlphaNovo starts the workers. With one SLURM task per GPU, started through `srun` in a job
+with `--ntasks-per-node`, SLURM starts them. `compute.devices` then has to equal the tasks
+per node, and every task has to see all of these GPUs.
+
 Values you pass win: for example, `loaders.val_batch_size=64` sets the batch, and
 `hardware=debug` gives small inference batches. A selected `loaders=<option>` takes
 precedence over the automatic batch size. Training batch sizes come from
@@ -97,8 +104,9 @@ alphanovo-inference \
   inference.output_path=outputs/inference
 ```
 
-AlphaNovo saves the spectra to `<output_path>/spectra/<name>.hdf` and reuses that file in later runs, until the source
-file changes. If a directory contains the same run in two formats, remove one of them.
+AlphaNovo saves the spectra to `<output_path>/spectra/<file name>.hdf` and reuses that file in later runs, until the source
+file changes. With `inference.mgf_spec_idx_by_position=true` the spectra go to
+`<output_path>/spectra/by_position/<file name>.hdf`. If a directory contains the same run in two formats, remove one of them.
 
 Thermo and Bruker runs have to be DDA. AlphaNovo stops with an error if it finds DIA or targeted scans. MGF files don't
 include isolation windows, so add `inference.precursor_match_mode=ppm` when you use them.
@@ -118,9 +126,20 @@ AlphaNovo reads Thermo and Bruker files through [alpharaw](https://github.com/Ma
 uses Thermo's library, which has its own
 [license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc).
 
+Spectra without peaks are skipped when a Thermo raw file, a Bruker `.d` folder, an mzML file or an MGF file is first
+read, and spectra without a precursor charge in every run. The log gives both numbers. If no spectrum of the Thermo raw,
+Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops. A Thermo raw, Bruker `.d`, mzML or MGF file in which
+every MS2 spectrum is without peaks is left out with a warning, and the run stops if no file is left. HDF input is not
+checked for peaks.
+
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
-`spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
+`spec_idx` identify the spectrum as the converter stored them. For MGF input `spec_idx` is the
+value of `SCANS`, or of `TITLE` in a spectrum without `SCANS`, when that value consists of digits or
+contains `Index=<digits>`, and the zero-based position in the file otherwise, and `source_file` is the
+`SOURCE_FILE` of the spectrum when it has one. `inference.mgf_spec_idx_by_position=true` takes the
+position, which also counts skipped spectra, as `spec_idx` and the name of the MGF file as `source_file`
+for every spectrum. `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
@@ -177,7 +196,9 @@ Labeled conversion preserves valid labels, including chemistry outside the train
 alphabet. Missing labels remain absent; invalid supplied labels fail the affected file
 before replacing its output. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
-columns and `nAA=0`.
+columns and `nAA=0`. When reading raw, mzML or MGF files, labeled conversion stops at spectra
+without peaks. Spectra-only conversion skips them with a warning, and raises `SpectraWithoutPeaks`
+for a file in which no MS2 spectrum has peaks.
 
 HDF and Arrow files store the precursor m/z reported by the acquisition as
 `precursor_mz_observed`. Model inputs, MGF export and prediction export read only that

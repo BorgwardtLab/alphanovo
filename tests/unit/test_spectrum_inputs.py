@@ -1,22 +1,30 @@
 """Tests for reading raw, mzML and MGF inference inputs without a separate conversion step."""
 
 import os
+import shutil
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.errors import AcquisitionNotDataDependent
+from alphanovo.errors import AcquisitionNotDataDependent, InputFileError
 from alphanovo.utils.converters.raw_to_speclib import precursor_table, require_data_dependent
 from alphanovo.utils.dotnet import has_dotnet_runtime
-from alphanovo.utils.spectrum_inputs import find_spectrum_files, read_spectrum_files, resolve_spectrum_inputs
+from alphanovo.utils.spectrum_inputs import (
+    check_inference_inputs,
+    find_spectrum_files,
+    read_spectrum_files,
+    resolve_spectrum_inputs,
+)
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 CONVERSION_DATA_DIR = here() / "tests" / "test_data" / "conversion"
 SMALL_MZML = CONVERSION_DATA_DIR / "small.mzML"
+SMALL_MGF = CONVERSION_DATA_DIR / "small.mgf"
 SMALL_HDF = CONVERSION_DATA_DIR / "small.hdf"
 
 
@@ -111,8 +119,8 @@ def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
 
     hdf_files, name, read_from_spectrum_files = resolve_spectrum_inputs(spectrum_dir, cache_dir)
 
-    assert (hdf_files, name, read_from_spectrum_files) == ([cache_dir / "small.hdf"], "run", True)
-    assert [path.name for path in cache_dir.iterdir()] == ["small.hdf"]
+    assert (hdf_files, name, read_from_spectrum_files) == ([cache_dir / "small.mzML.hdf"], "run", True)
+    assert [path.name for path in cache_dir.iterdir()] == ["small.mzML.hdf"]
     reference = SpecLibFlat()
     reference.load_hdf(str(SMALL_HDF))
     spectra = SpecLibFlat()
@@ -122,6 +130,26 @@ def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
     modified_ns = hdf_files[0].stat().st_mtime_ns
     assert read_spectrum_files([spectrum_dir / "small.mzML"], cache_dir) == hdf_files
     assert hdf_files[0].stat().st_mtime_ns == modified_ns
+
+
+def test_read_spectrum_files_keeps_one_library_per_mgf_numbering(scans_mgf, tmp_path):
+    cache_dir = tmp_path / "spectra"
+
+    (by_scan,) = read_spectrum_files([scans_mgf], cache_dir)
+    modified_ns = by_scan.stat().st_mtime_ns
+    (by_position,), _, _ = resolve_spectrum_inputs(scans_mgf, cache_dir, mgf_spec_idx_by_position=True)
+
+    assert by_position == cache_dir / "by_position" / "scans.mgf.hdf"
+    assert read_spectrum_files([scans_mgf], cache_dir) == [by_scan]
+    assert by_scan.stat().st_mtime_ns == modified_ns
+    precursors = []
+    for hdf_file in (by_scan, by_position):
+        spectra = SpecLibFlat()
+        spectra.load_hdf(str(hdf_file))
+        precursors.append(spectra.precursor_df)
+    assert [table["spec_idx"].tolist() for table in precursors] == [[7, 3], [0, 2]]
+    assert [table["source_file"].unique().tolist() for table in precursors] == [["run.raw"], ["scans.mgf"]]
+    assert [table["spectrum_title"].tolist() for table in precursors] == [["first", "third"]] * 2
 
 
 def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, tmp_path):
@@ -139,7 +167,7 @@ def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, 
 def test_bruker_folder_is_read_again_only_when_its_data_change(write_bruker_folder, tmp_path, changed_file):
     folder = write_bruker_folder()
     (tmp_path / "._run.d").touch()
-    hdf_file = tmp_path / "spectra" / "run.hdf"
+    hdf_file = tmp_path / "spectra" / "run.d.hdf"
 
     assert find_spectrum_files(tmp_path) == [folder]
     assert resolve_spectrum_inputs(folder, hdf_file.parent) == ([hdf_file], "run", True)
@@ -156,6 +184,29 @@ def test_bruker_folder_is_read_again_only_when_its_data_change(write_bruker_fold
     assert hdf_file.stat().st_mtime > 2
 
 
+def test_read_spectrum_files_does_not_reuse_the_library_of_another_format(tmp_path):
+    """A later run on ``small.mgf`` into the same folder reads the MGF file, not the mzML library."""
+    cache_dir = tmp_path / "spectra"
+    read_spectrum_files([SMALL_MZML], cache_dir)
+
+    (mgf_library,) = read_spectrum_files([SMALL_MGF], cache_dir)
+
+    spectra = SpecLibFlat()
+    spectra.load_hdf(str(mgf_library))
+    assert set(spectra.precursor_df["source_file"]) == {SMALL_MGF.name}
+
+
+def test_read_spectrum_files_leaves_out_a_file_without_peaks(scans_mgf, tmp_path, caplog):
+    empty_mgf = tmp_path / "empty.mgf"
+    empty_mgf.write_text("BEGIN IONS\nTITLE=empty\nPEPMASS=500.0\nCHARGE=2+\nEND IONS\n")
+    cache_dir = tmp_path / "spectra"
+
+    assert read_spectrum_files([empty_mgf, scans_mgf], cache_dir) == [cache_dir / "scans.mgf.hdf"]
+    assert "1 MS2 spectra of empty.mgf" in caplog.text
+    with pytest.raises(InputFileError, match=r"empty\.mgf"):
+        read_spectrum_files([empty_mgf], cache_dir)
+
+
 def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
     with pytest.raises(ValueError, match=r"repeated: \['run'\]"):
         read_spectrum_files([tmp_path / "run.raw", tmp_path / "run.mzML"], tmp_path / "spectra")
@@ -164,6 +215,38 @@ def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
 def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
     assert resolve_spectrum_inputs(SMALL_HDF, tmp_path / "spectra") == ([SMALL_HDF], "small", False)
     assert not (tmp_path / "spectra").exists()
+
+
+def test_files_without_charges_are_left_out(tmp_path, caplog):
+    uncharged = tmp_path / "uncharged.hdf"
+    with h5py.File(uncharged, "w") as handle:
+        handle["library/precursor_df/charge"] = [np.nan, 0]
+
+    assert check_inference_inputs("in_memory", [uncharged, SMALL_HDF]) == [SMALL_HDF]
+    assert "uncharged (2 spectra)" in caplog.text
+    with pytest.raises(InputFileError, match=r"uncharged \(2 spectra\)"):
+        check_inference_inputs("in_memory", [uncharged])
+
+
+def test_missing_input_is_rejected(tmp_path):
+    """A broken link next to a valid library stops the run instead of leaving its spectra out."""
+    link = tmp_path / "absent.hdf"
+    link.symlink_to(tmp_path / "moved.hdf")
+
+    with pytest.raises(InputFileError, match=r"absent\.hdf"):
+        check_inference_inputs("in_memory", [link, SMALL_HDF])
+
+
+def test_linked_libraries_keep_their_name(tmp_path):
+    """The dataset recognizes HDF files by their suffix, which the target of a link can lack."""
+    link = tmp_path / "run.hdf"
+    link.symlink_to(shutil.copy(SMALL_HDF, tmp_path / "blob"))
+
+    assert check_inference_inputs("in_memory", [link]) == [link]
+
+
+def test_streamed_input_is_not_checked(tmp_path):
+    assert check_inference_inputs("streaming", [tmp_path]) == [tmp_path]
 
 
 @pytest.mark.parametrize(("version", "expected"), [("8.0.34", True), ("10.0.1", True), ("6.0.36", False)])
