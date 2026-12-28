@@ -181,7 +181,7 @@ def check_inference_inputs(dataset_type: str, peak_paths: list[Path]) -> list[Pa
     Raises
     ------
     InputFileError
-        If one of ``peak_paths`` is not an HDF library, or no spectrum has a precursor charge.
+        If one of ``peak_paths`` is not a file with an HDF suffix, or no spectrum has a precursor charge.
     """
     if dataset_type == "streaming":
         return peak_paths

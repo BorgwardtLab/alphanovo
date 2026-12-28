@@ -23,7 +23,7 @@ class InputFileError(AlphaNovoError):
 
 
 class SpectraWithoutPeaks(InputFileError):  # noqa: N818
-    """Raised when conversion skips every spectrum of a file because none has peaks."""
+    """Raised when conversion skips every MS2 spectrum of a file because none has peaks."""
 
 
 class AcquisitionNotDataDependent(AlphaNovoError):  # noqa: N818

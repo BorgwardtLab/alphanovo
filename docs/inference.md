@@ -129,7 +129,7 @@ uses Thermo's library, which has its own
 Spectra without peaks are skipped when a Thermo raw file, a Bruker `.d` folder, an mzML file or an MGF file is first
 read, and spectra without a precursor charge in every run. The log gives both numbers. If no spectrum of the Thermo raw,
 Bruker `.d`, mzML, MGF or HDF input has a charge, the run stops. A Thermo raw, Bruker `.d`, mzML or MGF file in which
-every spectrum is without peaks is left out with a warning, and the run stops if no file is left. HDF input is not
+every MS2 spectrum is without peaks is left out with a warning, and the run stops if no file is left. HDF input is not
 checked for peaks.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
@@ -198,7 +198,7 @@ before replacing its output. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`. When reading raw, mzML or MGF files, labeled conversion stops at spectra
 without peaks. Spectra-only conversion skips them with a warning, and raises `SpectraWithoutPeaks`
-for a file in which no spectrum has peaks.
+for a file in which no MS2 spectrum has peaks.
 
 HDF and Arrow files store the precursor m/z reported by the acquisition as
 `precursor_mz_observed`. Model inputs, MGF export and prediction export read only that
