@@ -20,8 +20,8 @@ error that names it; pass `compute.accelerator=cpu` to run on the CPU instead.
 
 Inference decodes on one GPU, also when several are visible. `compute.devices=2` decodes on
 two GPUs with one worker each. The predictions of some spectra change with the number of
-workers and with the batch size. Inside a SLURM job with one task or without a task count,
-AlphaNovo starts the workers. With one SLURM task per GPU, started through `srun` in a job
+workers and with the batch size. Inside a SLURM job on one node, with one task or without a task
+count, AlphaNovo starts the workers. With one SLURM task per GPU, started through `srun` in a job
 with `--ntasks-per-node`, SLURM starts them. `compute.devices` then has to equal the tasks
 per node, and every task has to see all of these GPUs.
 
@@ -197,7 +197,8 @@ alphabet. Missing labels remain absent; invalid supplied labels fail the affecte
 before replacing its output. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`. When reading raw, mzML or MGF files, labeled conversion stops at spectra
-without peaks, and spectra-only conversion skips them with a warning.
+without peaks. Spectra-only conversion skips them with a warning, and raises `SpectraWithoutPeaks`
+for a file in which no spectrum has peaks.
 
 HDF and Arrow files store the precursor m/z reported by the acquisition as
 `precursor_mz_observed`. Model inputs, MGF export and prediction export read only that

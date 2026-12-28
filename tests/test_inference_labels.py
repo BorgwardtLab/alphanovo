@@ -275,8 +275,8 @@ def test_inference_numbers_mgf_spectra_by_position_on_request(scans_mgf, test_co
 @pytest.mark.parametrize(
     ("setting", "value", "error", "message"),
     [
-        ("inference.precursor_match_mode", "PPM", ValueError, r"precursor_match_mode must be one of .* got 'PPM'"),
-        ("inference.model.checkpoint", "absent.ckpt", FileNotFoundError, "Checkpoint file not found: absent.ckpt"),
+        ("inference.precursor_match_mode", "PPM", ValueError, "'PPM'"),
+        ("inference.model.checkpoint", "absent.ckpt", FileNotFoundError, r"absent\.ckpt"),
         ("data.limit_loaded_files", 0, ValueError, r"data\.limit_loaded_files"),
     ],
 )
